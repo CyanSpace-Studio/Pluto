@@ -18,14 +18,16 @@ import {
   getTagTone,
   getFiguresForCard,
   shouldStackCardVertically,
+  persistReviewNow,
   updateSidebarBadges,
   jumpToCard,
   jumpToLibraryEntry,
   triggerRender,
 } from './state.js';
 import { escHtml, stripHtmlToText, copyText, showToast } from './utils.js';
-import { icon } from './icons.js';
-import { formatCitation, getVenueLabel } from './bibtex.js';
+import { icon, PLUTO_MINI_SVG } from './icons.js';
+import { formatCitation, getVenueLabel, getRefShortLabel } from './bibtex.js';
+import { deleteInlineAnno, focusAnnoHighlight, openAnnoEditorForExisting } from './annotations.js';
 import { renderFigureCardHtml } from './docView.js';
 import { bindFigureAnnotators } from './figureAnnotator.js';
 import { htmlToMd, mdToHtml, detectLanguage } from './markdown.js';
@@ -34,7 +36,7 @@ import { renderVersionPillHtml, bindVersionPills } from './versionControl.js';
 import { renderTagPickerHtml, bindTagPickers } from './tagPicker.js';
 import { renderCardProseHtml, bindCardProseEditors } from './cardProse.js';
 import { attachWysiwygEditor, extractCleanProseHtml, bindAutoGrow } from './wysiwyg.js';
-import { renderAiChatPanelHtml, bindAiChatPanels } from './aiChat.js';
+import { renderAiChatPanelHtml, bindAiChatPanels, runParallelAiFix } from './aiChat.js';
 
 const cardTagSeq = new Map();
 let citeUpdateListenerBound = false;
@@ -380,7 +382,11 @@ function renderCardHtml(card, swipeClass, activeIdx, totalCount, edgeNavHtml = '
 
   const aiFooterHtml =
     showComments && !isComposing
-      ? `<div class="card-review-footer">${renderAiChatPanelHtml({ scope: 'card', targetId: card.id })}</div>`
+      ? `<div class="card-review-footer">${renderAiChatPanelHtml({
+          scope: 'card',
+          targetId: card.id,
+          showAnnos: !state.rightRailOpen,
+        })}</div>`
       : '';
 
   const refJumpBtn =
@@ -403,6 +409,19 @@ function renderCardHtml(card, swipeClass, activeIdx, totalCount, edgeNavHtml = '
         )}</button>`
       : '';
 
+  const relatedCount = getRelatedEntriesForCard(card).length;
+  const citeCount = (card.citations || []).length;
+  const hiddenRailCountsHtml = !state.rightRailOpen
+    ? `<div class="card-hdr-rail-counts">
+        <button type="button" class="hdr-count-pill" data-open-right-rail="related" title="${
+          isEn ? `Related cards (${relatedCount})` : `关联卡片 ${relatedCount} 张，点击展开右边栏`
+        }">${icon('link', 12)}<span>${relatedCount}</span></button>
+        <button type="button" class="hdr-count-pill" data-open-right-rail="refs" title="${
+          isEn ? `References (${citeCount})` : `参考文献 ${citeCount} 篇，点击展开右边栏`
+        }">${icon('bookOpen', 12)}<span>${citeCount}</span></button>
+      </div>`
+    : '';
+
   return `
     <section class="review-card is-active ${swipeClass}" data-card-shell="${card.id}">
       <div class="review-card-hdr">
@@ -420,19 +439,20 @@ function renderCardHtml(card, swipeClass, activeIdx, totalCount, edgeNavHtml = '
 
         <div class="card-hdr-actions">
           ${refJumpBtn}
+          ${hiddenRailCountsHtml}
           ${renderTagPickerHtml({
             scope: 'card',
             targetId: card.id,
             currentTags: card.tags || [],
             isOpen: state.tagPopoverCardId === card.id,
           })}
-          ${layoutBtnHtml}
           ${renderVersionPillHtml({
             scope: 'card',
             targetId: card.id,
             version: card.version || 1,
             label: '卡片版本历史',
           })}
+          ${layoutBtnHtml}
           <button type="button" class="icon-tool-btn ${isLocked ? 'is-locked' : ''}" id="btnCardLock" title="${
             isLocked ? '解锁编辑' : '锁定只读'
           }">
@@ -456,16 +476,38 @@ function renderRightRailHtml(activeCard, isEn) {
   const libByKey = new Map((state.library.entries || []).map(e => [e.key, e]));
   const citedKeys = activeCard.citations || [];
 
-  const relItemsHtml = related.length
-    ? related
+  const relPillsHtml = related.length
+    ? `<div class="rail-chip-flow">${related
+        .map(({ card: target, relationZh, relationEn, isReverse }) => {
+          const isExp = state.expandedRelIds.has(target.id);
+          const label = isEn ? target.labelEn : target.labelZh;
+          const relLabel = isEn ? relationEn : relationZh;
+          return `
+            <div class="rail-pill ${isExp ? 'is-expanded' : ''}" data-peek-rel="${target.id}" data-dbl-goto-rel="${target.id}" title="${escHtml(
+            `${target.id} ${label} (${relLabel}) - 单击预览，双击跳转`
+          )}">
+              <span class="rail-pill-id">${escHtml(target.id)}</span>
+              <span class="rail-pill-text">${escHtml(label)}</span>
+              ${
+                !isReverse
+                  ? `<button type="button" class="rail-pill-rm" data-unlink-card="${target.id}" title="取消关联">${icon(
+                      'x',
+                      10
+                    )}</button>`
+                  : ''
+              }
+            </div>`;
+        })
+        .join('')}</div>`
+    : `<div class="rail-empty">${isEn ? 'No linked cards' : '暂无关联卡片'}</div>`;
+
+  const expandedRelCards = related.filter(({ card: target }) => state.expandedRelIds.has(target.id));
+  const relDetailHtml = expandedRelCards.length
+    ? expandedRelCards
         .map(({ card: target, relationZh, relationEn, isReverse }) => {
           const sec = getSectionById(target.sectionId);
-          const isExp = state.expandedRelIds.has(target.id);
-          const fullPeekHtml = isExp
-            ? `<div class="rel-item-full paper-serif">${isEn ? target.en || target.zh : target.zh || target.en}</div>`
-            : '';
           return `
-            <div class="rel-card-item">
+            <div class="rail-detail-card">
               <div class="rel-item-top">
                 <div class="rel-badges">
                   <span class="rel-tag ${isReverse ? 'reverse' : ''}">${escHtml(
@@ -475,34 +517,21 @@ function renderRightRailHtml(activeCard, isEn) {
             target.id
           )}</span>
                 </div>
-                ${
-                  !isReverse
-                    ? `<button type="button" class="icon-close" data-unlink-card="${target.id}" title="取消关联">${icon(
-                        'x',
-                        12
-                      )}</button>`
-                    : ''
-                }
-              </div>
-              <div class="rel-item-title" data-peek-rel="${target.id}">${escHtml(
-            isEn ? target.labelEn : target.labelZh
-          )}</div>
-              <div class="rel-item-excerpt" data-peek-rel="${target.id}">${escHtml(
-            getCardExcerpt(target, isEn)
-          )}</div>
-              ${fullPeekHtml}
-              <div class="rel-item-actions">
-                <button type="button" class="mini-link-btn" data-peek-rel="${target.id}">${
-            isExp ? (isEn ? 'Collapse' : '收起') : isEn ? 'Preview' : '预览'
-          }</button>
-                <button type="button" class="mini-link-btn" data-goto-rel="${target.id}">${
+                <div style="display:flex;align-items:center;gap:0.25rem;">
+                  <button type="button" class="mini-link-btn" data-goto-rel="${target.id}">${
             isEn ? 'Open' : '跳转'
           }</button>
+                  <button type="button" class="icon-close" data-peek-rel="${target.id}" title="收起">${icon('x', 12)}</button>
+                </div>
               </div>
+              <div class="rel-item-full paper-serif" style="margin-top:0.35rem;padding-top:0.35rem;">${
+                isEn ? target.en || target.zh : target.zh || target.en
+              }</div>
             </div>`;
         })
         .join('')
-    : `<div class="rail-empty">${isEn ? 'No linked cards' : '暂无关联卡片'}</div>`;
+    : '';
+  const relItemsHtml = `${relPillsHtml}${relDetailHtml}`;
 
   const existingRelSet = new Set([activeCard.id, ...(activeCard.relatedCards || []).map(r => r.cardId)]);
   const linkCandidates = state.cards.filter(c => !existingRelSet.has(c.id));
@@ -535,25 +564,61 @@ function renderRightRailHtml(activeCard, isEn) {
     return va - vb;
   });
 
-  const refItemsHtml = sortedCitedKeys.length
-    ? sortedCitedKeys
+  const refPillsHtml = sortedCitedKeys.length
+    ? `<div class="rail-chip-flow">${sortedCitedKeys
+        .map(key => {
+          const entry = libByKey.get(key);
+          const meta = state.library.meta?.[key] || {};
+          const isExp = state.expandedRefKeys.has(key);
+          if (!entry) {
+            return `
+              <div class="rail-pill is-ref ${isExp ? 'is-expanded' : ''}" data-toggle-ref="${escHtml(key)}" title="文献库中未找到 \\cite{${escHtml(key)}}">
+                <span class="ref-pill-dot is-unverified"></span>
+                <span class="rail-pill-text">${escHtml(key)}</span>
+                <button type="button" class="rail-pill-rm" data-unbind-cite="${escHtml(key)}" title="移除绑定">${icon('x', 10)}</button>
+              </div>`;
+          }
+          const shortName = getRefShortLabel(entry);
+          const inlineAuthor = formatCitation(entry, 'inline');
+          const title = (entry.fields?.title || '').replace(/[{}]/g, '').trim();
+          const statusTitle = meta.verified ? '已核验' : '待核验';
+          return `
+            <div class="rail-pill is-ref ${meta.verified ? 'is-verified' : 'is-unverified'} ${
+            isExp ? 'is-expanded' : ''
+          }" data-toggle-ref="${escHtml(key)}" title="${escHtml(
+            `${shortName} (${inlineAuthor}) [${statusTitle}] ${title}`
+          )}">
+              <span class="ref-pill-dot ${meta.verified ? 'is-verified' : 'is-unverified'}"></span>
+              <span class="rail-pill-text">${escHtml(shortName)}</span>
+              <button type="button" class="rail-pill-rm" data-unbind-cite="${escHtml(key)}" title="移除绑定">${icon(
+            'x',
+            10
+          )}</button>
+            </div>`;
+        })
+        .join('')}</div>`
+    : `<div class="rail-empty">${isEn ? 'No references bound' : '暂无关联文献'}</div>`;
+
+  const expandedRefKeys = sortedCitedKeys.filter(key => state.expandedRefKeys.has(key));
+  const refDetailHtml = expandedRefKeys.length
+    ? expandedRefKeys
         .map(key => {
           const entry = libByKey.get(key);
           const meta = state.library.meta?.[key] || {};
           if (!entry) {
-            return `<div class="ref-card-item">
-              <div class="rel-item-top">
-                <span class="cite-chip">\\cite{${escHtml(key)}}</span>
-                <button type="button" class="icon-close" data-unbind-cite="${escHtml(key)}">${icon('x', 12)}</button>
-              </div>
-              <div class="subtitle-meta">文献库中未找到</div>
-            </div>`;
+            return `
+              <div class="rail-detail-card">
+                <div class="rel-item-top">
+                  <span class="cite-chip">\\cite{${escHtml(key)}}</span>
+                  <button type="button" class="icon-close" data-toggle-ref="${escHtml(key)}" title="收起">${icon('x', 12)}</button>
+                </div>
+                <div class="subtitle-meta">文献库中未找到此条目</div>
+              </div>`;
           }
-          const isExp = state.expandedRefKeys.has(key);
           const venue = getVenueLabel(entry);
           const title = (entry.fields?.title || '').replace(/[{}]/g, '').trim();
           return `
-            <div class="ref-card-item">
+            <div class="rail-detail-card">
               <div class="rel-item-top">
                 <div class="rel-badges">
                   ${meta.verified ? `<span class="verified-pill">已核验</span>` : `<span class="unverified-pill">待核验</span>`}
@@ -561,44 +626,31 @@ function renderRightRailHtml(activeCard, isEn) {
             key
           )}}">\\cite{${escHtml(key)}}</button>
                 </div>
-                <button type="button" class="icon-close" data-unbind-cite="${escHtml(key)}" title="移除绑定">${icon(
-            'x',
-            12
-          )}</button>
+                <button type="button" class="icon-close" data-toggle-ref="${escHtml(key)}" title="收起">${icon('x', 12)}</button>
               </div>
-              <div class="rel-item-title" data-toggle-ref="${escHtml(key)}">${escHtml(
-            formatCitation(entry, 'inline')
-          )}</div>
-              <div class="rel-item-excerpt" data-toggle-ref="${escHtml(key)}">${escHtml(title)}</div>
-              <div class="subtitle-meta" style="margin-top:0.2rem;">${escHtml(venue)}${
+              <div class="rel-item-title" style="cursor:default;">${escHtml(formatCitation(entry, 'inline'))}</div>
+              <div class="rail-detail-title">${escHtml(title)}</div>
+              <div class="subtitle-meta" style="margin-top:0.18rem;">${escHtml(venue)}${
             meta.category ? ` / ${escHtml(meta.category)}` : ''
           }</div>
               ${
-                isExp
-                  ? `<div class="rel-item-full">
-                      ${
-                        meta.note
-                          ? `<div style="margin-bottom:0.4rem;color:var(--foreground);"><strong>备注：</strong>${escHtml(
-                              meta.note
-                            )}</div>`
-                          : ''
-                      }
-                      <div style="display:flex;flex-wrap:wrap;gap:0.3rem;">
-                        <button type="button" class="mini-link-btn" data-copy-fmt="bibtex" data-fmt-key="${escHtml(key)}">BibTeX</button>
-                        <button type="button" class="mini-link-btn" data-copy-fmt="apa" data-fmt-key="${escHtml(key)}">APA</button>
-                        <button type="button" class="mini-link-btn" data-copy-fmt="gbt" data-fmt-key="${escHtml(key)}">GB/T</button>
-                        <button type="button" class="mini-link-btn" data-open-lib-entry="${escHtml(key)}">在文献库编辑</button>
-                      </div>
-                    </div>`
-                  : `<div class="rel-item-actions">
-                      <button type="button" class="mini-link-btn" data-toggle-ref="${escHtml(key)}">${isEn ? 'Formats' : '引用格式'}</button>
-                      <button type="button" class="mini-link-btn" data-open-lib-entry="${escHtml(key)}">${isEn ? 'Library' : '文献库'}</button>
-                    </div>`
+                meta.note
+                  ? `<div style="margin-top:0.35rem;font-size:0.74rem;color:var(--foreground);"><strong>备注：</strong>${escHtml(
+                      meta.note
+                    )}</div>`
+                  : ''
               }
+              <div class="rel-item-actions" style="margin-top:0.45rem;flex-wrap:wrap;">
+                <button type="button" class="mini-link-btn" data-copy-fmt="bibtex" data-fmt-key="${escHtml(key)}">BibTeX</button>
+                <button type="button" class="mini-link-btn" data-copy-fmt="apa" data-fmt-key="${escHtml(key)}">APA</button>
+                <button type="button" class="mini-link-btn" data-copy-fmt="gbt" data-fmt-key="${escHtml(key)}">GB/T</button>
+                <button type="button" class="mini-link-btn" data-open-lib-entry="${escHtml(key)}">${isEn ? 'Library' : '文献库'}</button>
+              </div>
             </div>`;
         })
         .join('')
-    : `<div class="rail-empty">${isEn ? 'No references bound' : '暂无关联文献'}</div>`;
+    : '';
+  const refItemsHtml = `${refPillsHtml}${refDetailHtml}`;
 
   const citedSet = new Set(citedKeys);
   const citeCandidates = (state.library.entries || []).filter(e => !citedSet.has(e.key));
@@ -621,8 +673,93 @@ function renderRightRailHtml(activeCard, isEn) {
       </div>`
     : '';
 
+  // Top Right Rail Panel: Inline & Figure Annotations for the active card
+  const showAnnosPanel = state.review.annoMode === 'full';
+  const cardInlineAnnos = showAnnosPanel ? getAllCardAnnotations(activeCard.id) : [];
+  const cardFigIds = new Set(getFiguresForCard(activeCard).map(f => f.id));
+  const cardFigAnnos = showAnnosPanel
+    ? (state.review.figureAnnos || []).filter(fa => cardFigIds.has(fa.figureId))
+    : [];
+  const totalAnnos = cardInlineAnnos.length + cardFigAnnos.length;
+
+  const railAnnosItemsHtml = totalAnnos
+    ? `<div class="rail-anno-list">
+        ${cardInlineAnnos
+          .map(
+            a => `
+          <div class="rail-anno-item anno-color-${escHtml(a.color || 'amber')}" data-rail-focus-anno="${escHtml(a.id)}">
+            <div class="rail-anno-main">
+              <div class="rail-anno-quote">「${escHtml(
+                a.quote.length > 56 ? `${a.quote.slice(0, 56)}...` : a.quote
+              )}」</div>
+              <div class="rail-anno-comment">${
+                a.comment ? escHtml(a.comment) : '<span class="subtitle-meta">仅高亮标记</span>'
+              }</div>
+            </div>
+            <div class="rail-anno-acts">
+              <button type="button" class="mini-link-btn btn-pluto-fix-sm" data-rail-fix-inline="${escHtml(
+                a.id
+              )}" title="发送给 Pluto AI 专项修改">${PLUTO_MINI_SVG}</button>
+              <button type="button" class="icon-close" data-rail-del-inline="${escHtml(a.id)}" title="删除批注">${icon(
+                'x',
+                12
+              )}</button>
+            </div>
+          </div>`
+          )
+          .join('')}
+        ${cardFigAnnos
+          .map(
+            fa => `
+          <div class="rail-anno-item is-fig">
+            <div class="rail-anno-main">
+              <div class="rail-anno-quote">[图片框选 ${escHtml(fa.figureId)}]</div>
+              <div class="rail-anno-comment">${
+                fa.comment ? escHtml(fa.comment) : '<span class="subtitle-meta">仅框选标记</span>'
+              }</div>
+            </div>
+            <div class="rail-anno-acts">
+              <button type="button" class="mini-link-btn btn-pluto-fix-sm" data-rail-fix-fig="${escHtml(
+                fa.id
+              )}" title="发送给 Pluto AI 专项修改">${PLUTO_MINI_SVG}</button>
+              <button type="button" class="icon-close" data-rail-del-fig="${escHtml(fa.id)}" title="删除图片批注">${icon(
+                'x',
+                12
+              )}</button>
+            </div>
+          </div>`
+          )
+          .join('')}
+      </div>`
+    : `<div class="rail-empty rail-empty-compact">${
+        isEn ? 'Select text or box a figure to annotate' : '划词正文或框选图片即可添加批注'
+      }</div>`;
+
+  const annosPanelHtml = showAnnosPanel
+    ? `
+      <div class="rail-panel">
+        <div class="rail-hdr">
+          <div class="rail-title">
+            <span>${isEn ? 'Annotations' : '批注'}</span>
+            <span class="rail-count">${totalAnnos}</span>
+          </div>
+          ${
+            totalAnnos
+              ? `<button type="button" class="mini-link-btn btn-pluto-fix-outline" id="btnRailFixAllAnnos" title="按全部批注并行修订">${PLUTO_MINI_SVG}<span>${
+                  isEn ? 'Fix all' : '修改全部'
+                }</span></button>`
+              : ''
+          }
+        </div>
+        ${railAnnosItemsHtml}
+      </div>
+    `
+    : '';
+
   return `
-    <aside id="cardsRail" class="cards-rail" aria-label="Related cards and references">
+    <aside id="cardsRail" class="cards-rail" aria-label="Annotations, related cards and references">
+      ${annosPanelHtml}
+
       <div class="rail-panel">
         <div class="rail-hdr">
           <div class="rail-title">
@@ -1372,25 +1509,89 @@ export function renderCardsView(root) {
     });
   });
 
-  // Right rail bindings: Related Cards
-  root.querySelectorAll('[data-peek-rel]').forEach(el => {
-    el.addEventListener('click', () => {
-      const id = el.dataset.peekRel;
-      if (state.expandedRelIds.has(id)) state.expandedRelIds.delete(id);
-      else state.expandedRelIds.add(id);
+  root.querySelectorAll('[data-open-right-rail]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      state.rightRailOpen = true;
       triggerRender();
+    });
+  });
+
+  // Right rail bindings: Top Annotations panel (inline + figure)
+  root.querySelectorAll('[data-rail-focus-anno]').forEach(el => {
+    el.addEventListener('click', e => {
+      if (e.target.closest('[data-rail-fix-inline], [data-rail-del-inline]')) return;
+      const annoId = el.dataset.railFocusAnno;
+      focusAnnoHighlight(annoId);
+      setTimeout(() => openAnnoEditorForExisting(annoId), 160);
+    });
+  });
+  root.querySelectorAll('[data-rail-del-inline]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      deleteInlineAnno(btn.dataset.railDelInline);
+    });
+  });
+  root.querySelectorAll('[data-rail-fix-inline]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const a = (state.review.inlineAnnos || []).find(item => item.id === btn.dataset.railFixInline);
+      if (a) runParallelAiFix({ scope: 'card', targetId: activeCard.id, mode: 'single_anno', annotation: a });
+    });
+  });
+  root.querySelectorAll('[data-rail-del-fig]').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const id = btn.dataset.railDelFig;
+      state.review.figureAnnos = (state.review.figureAnnos || []).filter(fa => fa.id !== id);
+      await persistReviewNow();
+      triggerRender();
+      showToast('已删除图片批注');
+    });
+  });
+  root.querySelectorAll('[data-rail-fix-fig]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const fa = (state.review.figureAnnos || []).find(item => item.id === btn.dataset.railFixFig);
+      if (fa) runParallelAiFix({ scope: 'card', targetId: activeCard.id, mode: 'single_anno', annotation: fa });
+    });
+  });
+  document.getElementById('btnRailFixAllAnnos')?.addEventListener('click', () => {
+    runParallelAiFix({ scope: 'card', targetId: activeCard.id, mode: 'holistic', instruction: '按全部标注综合改写' });
+  });
+
+  // Right rail bindings: Related Cards (compact pills + single active preview drawer)
+  root.querySelectorAll('[data-peek-rel]').forEach(el => {
+    el.addEventListener('click', e => {
+      if (e.target.closest('[data-unlink-card]')) return;
+      const id = el.dataset.peekRel;
+      if (state.expandedRelIds.has(id)) {
+        state.expandedRelIds.delete(id);
+      } else {
+        state.expandedRelIds.clear();
+        state.expandedRelIds.add(id);
+      }
+      triggerRender();
+    });
+  });
+  root.querySelectorAll('[data-dbl-goto-rel]').forEach(el => {
+    el.addEventListener('dblclick', e => {
+      if (e.target.closest('[data-unlink-card]')) return;
+      jumpToCard(el.dataset.dblGotoRel);
     });
   });
   root.querySelectorAll('[data-goto-rel]').forEach(btn => {
     btn.addEventListener('click', () => jumpToCard(btn.dataset.gotoRel));
   });
   root.querySelectorAll('[data-unlink-card]').forEach(btn => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
       const targetId = btn.dataset.unlinkCard;
       const next = (activeCard.relatedCards || []).filter(r => r.cardId !== targetId);
       try {
         const updated = await api.updateCard(state.paperId, activeCard.id, { relatedCards: next });
         activeCard.relatedCards = updated.relatedCards;
+        state.expandedRelIds.delete(targetId);
         triggerRender();
         showToast(`已取消与 ${targetId} 的关联`);
       } catch (err) {
@@ -1457,12 +1658,17 @@ export function renderCardsView(root) {
     });
   }
 
-  // Right rail bindings: Cited References
+  // Right rail bindings: Cited References (compact pills + single active detail card)
   root.querySelectorAll('[data-toggle-ref]').forEach(el => {
-    el.addEventListener('click', () => {
+    el.addEventListener('click', e => {
+      if (e.target.closest('[data-unbind-cite]')) return;
       const key = el.dataset.toggleRef;
-      if (state.expandedRefKeys.has(key)) state.expandedRefKeys.delete(key);
-      else state.expandedRefKeys.add(key);
+      if (state.expandedRefKeys.has(key)) {
+        state.expandedRefKeys.delete(key);
+      } else {
+        state.expandedRefKeys.clear();
+        state.expandedRefKeys.add(key);
+      }
       triggerRender();
     });
   });
@@ -1484,12 +1690,14 @@ export function renderCardsView(root) {
     btn.addEventListener('click', () => jumpToLibraryEntry(btn.dataset.openLibEntry));
   });
   root.querySelectorAll('[data-unbind-cite]').forEach(btn => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
       const key = btn.dataset.unbindCite;
       const next = (activeCard.citations || []).filter(k => k !== key);
       try {
         const updated = await api.updateCard(state.paperId, activeCard.id, { citations: next });
         activeCard.citations = updated.citations;
+        state.expandedRefKeys.delete(key);
         triggerRender();
         showToast(`已移除引用 ${key}`);
       } catch (err) {

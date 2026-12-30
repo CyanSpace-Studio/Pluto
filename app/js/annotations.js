@@ -1,6 +1,6 @@
 /**
- * Inline Highlight & Comment engine + AI-ready copy helpers.
- * Works seamlessly across both Doc View and Cards View.
+ * Inline Highlight & Comment engine + Color Swatches + Click-to-Edit Popover.
+ * Works identically across Cards View, Doc View, and Typeset View.
  */
 import {
   state,
@@ -12,57 +12,271 @@ import {
 import { copyText, showToast } from './utils.js';
 import { PLUTO_MINI_SVG } from './icons.js';
 
-let pendingSelection = null;
+export const ANNO_COLORS = [
+  { id: 'amber', label: '暖黄' },
+  { id: 'blue', label: '晴蓝' },
+  { id: 'green', label: '青绿' },
+  { id: 'pink', label: '浅粉' },
+  { id: 'purple', label: '淡紫' },
+];
+
+const COLOR_STORAGE_KEY = 'pluto_anno_color';
+
+let activeAnnoColor = (() => {
+  try {
+    const saved = localStorage.getItem(COLOR_STORAGE_KEY);
+    if (ANNO_COLORS.some(c => c.id === saved)) return saved;
+  } catch {}
+  return 'amber';
+})();
+
+let pendingSelection = null; // For typeset or pre-creation selection
+let editingAnnoId = null; // Active paper annotation currently open in #annoPopover
+
+export function getActiveAnnoColor() {
+  return activeAnnoColor;
+}
+
+export function setActiveAnnoColor(colorId) {
+  if (!ANNO_COLORS.some(c => c.id === colorId)) return;
+  activeAnnoColor = colorId;
+  try {
+    localStorage.setItem(COLOR_STORAGE_KEY, colorId);
+  } catch {}
+  syncColorDotsInToolbars();
+}
+
+function syncColorDotsInToolbars() {
+  const cls = `hl-dot-circle hl-c-${activeAnnoColor}`;
+  const selDot = document.getElementById('selToolbarColorDot');
+  if (selDot) selDot.className = cls;
+  const wbDot = document.getElementById('wbColorDot');
+  if (wbDot) wbDot.className = cls;
+}
+
+export function renderColorSwatchesHtml(currentColor, dataAttr = 'data-pick-hl-color') {
+  return ANNO_COLORS.map(
+    c =>
+      `<button type="button" class="hl-swatch-btn ${c.id === currentColor ? 'active' : ''}" ${dataAttr}="${c.id}" title="${c.label}" aria-label="${c.label}">
+        <span class="hl-dot-circle hl-c-${c.id}"></span>
+      </button>`
+  ).join('');
+}
 
 export function closeSelToolbar() {
   const tb = document.getElementById('selToolbar');
   if (tb) tb.style.display = 'none';
+  const menu = document.getElementById('selColorMenu');
+  if (menu) menu.classList.add('hidden');
 }
 
-export function closeAnnoPopover() {
+function hideAnnoPopoverDom() {
   const pop = document.getElementById('annoPopover');
   if (pop) pop.style.display = 'none';
   pendingSelection = null;
+  editingAnnoId = null;
 }
 
-export function openAnnoPopoverForSelection(selData) {
-  if (!selData || !selData.quote) return;
-  pendingSelection = selData;
-  openAnnoPopover();
-}
-
-export function openAnnoPopover() {
-  if (!pendingSelection) return;
-  closeSelToolbar();
+export function isAnnoPopoverOpen() {
   const pop = document.getElementById('annoPopover');
-  const prev = document.getElementById('annoQuotePreview');
+  return Boolean(pop && pop.style.display === 'block');
+}
+
+/**
+ * Commit any typed comment and close the popover.
+ * Clicking outside the popover calls this so empty or typed highlights are auto-saved!
+ */
+export async function closeAnnoPopover({ autoSave = true } = {}) {
+  if (!isAnnoPopoverOpen()) {
+    pendingSelection = null;
+    editingAnnoId = null;
+    return;
+  }
+
   const inp = document.getElementById('annoInput');
-  prev.textContent = `“${pendingSelection.quote}”`;
-  inp.value = '';
-  const r = pendingSelection.rect;
+  const draftComment = (inp?.value || '').trim();
+
+  if (autoSave && editingAnnoId) {
+    const anno = (state.review.inlineAnnos || []).find(a => a.id === editingAnnoId);
+    const changed = anno && draftComment !== (anno.comment || '');
+    hideAnnoPopoverDom();
+    if (changed) {
+      anno.comment = draftComment;
+      await persistReviewNow();
+      triggerRender();
+    }
+    return;
+  }
+
+  if (autoSave && pendingSelection?.isTypeset) {
+    const selSnap = { ...pendingSelection };
+    hideAnnoPopoverDom();
+    window.dispatchEvent(
+      new CustomEvent('pluto:typeset-add-anno', {
+        detail: { kind: 'highlight', quote: selSnap.quote, comment: draftComment, color: activeAnnoColor, triggerAiFix: false },
+      })
+    );
+    return;
+  }
+
+  hideAnnoPopoverDom();
+}
+
+function positionAnnoPopover(rect) {
+  const pop = document.getElementById('annoPopover');
+  if (!pop || !rect) return;
   const popW = Math.min(370, window.innerWidth * 0.92);
-  const left = Math.max(12, Math.min(r.left, window.innerWidth - popW - 12));
-  const top = r.bottom + 210 < window.innerHeight ? r.bottom + 8 : Math.max(12, r.top - 210);
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
+  const top = rect.bottom + 215 < window.innerHeight ? rect.bottom + 8 : Math.max(12, rect.top - 215);
   pop.style.left = `${left}px`;
   pop.style.top = `${top}px`;
   pop.style.display = 'block';
-  setTimeout(() => inp.focus(), 10);
+}
+
+function renderPopoverColorRow(currentColor) {
+  const box = document.getElementById('annoPopoverColors');
+  if (!box) return;
+  box.innerHTML = renderColorSwatchesHtml(currentColor, 'data-pop-hl-color');
+  box.querySelectorAll('[data-pop-hl-color]').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const nextColor = btn.dataset.popHlColor;
+      setActiveAnnoColor(nextColor);
+      renderPopoverColorRow(nextColor);
+      if (editingAnnoId) {
+        const anno = (state.review.inlineAnnos || []).find(a => a.id === editingAnnoId);
+        if (anno && anno.color !== nextColor) {
+          anno.color = nextColor;
+          await persistReviewNow();
+          // Live update highlight class in DOM without closing popover
+          document.querySelectorAll(`mark.anno-mark[data-anno-id="${anno.id}"]`).forEach(mk => {
+            ANNO_COLORS.forEach(c => mk.classList.remove(`anno-color-${c.id}`));
+            mk.classList.add(`anno-color-${nextColor}`);
+          });
+          document.querySelectorAll(`[data-rail-focus-anno="${anno.id}"]`).forEach(item => {
+            ANNO_COLORS.forEach(c => item.classList.remove(`anno-color-${c.id}`));
+            item.classList.add(`anno-color-${nextColor}`);
+          });
+        }
+      }
+    });
+  });
+}
+
+function autoSizeAnnoInput() {
+  const inp = document.getElementById('annoInput');
+  if (!inp) return;
+  inp.style.height = 'auto';
+  inp.style.height = `${Math.min(200, Math.max(64, inp.scrollHeight))}px`;
+}
+
+/**
+ * Open the comment editor popover for an existing inline highlight annotation.
+ */
+export function openAnnoEditorForExisting(annoId, anchorRect = null) {
+  const anno = (state.review.inlineAnnos || []).find(a => a.id === annoId);
+  if (!anno) return;
+  closeSelToolbar();
+  pendingSelection = null;
+  editingAnnoId = anno.id;
+
+  const titleEl = document.getElementById('annoPopoverTitle');
+  const prev = document.getElementById('annoQuotePreview');
+  const inp = document.getElementById('annoInput');
+  const delBtn = document.getElementById('btnDeleteAnnoPop');
+  if (titleEl) titleEl.textContent = '编辑划词标注';
+  if (prev) prev.textContent = `“${anno.quote}”`;
+  if (inp) {
+    inp.value = anno.comment || '';
+    autoSizeAnnoInput();
+  }
+  if (delBtn) delBtn.classList.remove('hidden');
+
+  renderPopoverColorRow(anno.color || 'amber');
+
+  const mk = document.querySelector(`mark.anno-mark[data-anno-id="${anno.id}"]`);
+  const rect = anchorRect || mk?.getBoundingClientRect() || { left: window.innerWidth / 2 - 180, top: 180, bottom: 200 };
+  positionAnnoPopover(rect);
+  setTimeout(() => {
+    if (inp) {
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+  }, 15);
+}
+
+/**
+ * Immediately create a colored highlight for the selected text, persist & render it,
+ * and open the optional comment popover (clicking outside keeps it saved).
+ */
+export async function createHighlightFromSelection(selData, colorId = null) {
+  if (!selData || !selData.quote) return;
+  const chosenColor = colorId && ANNO_COLORS.some(c => c.id === colorId) ? colorId : activeAnnoColor;
+  setActiveAnnoColor(chosenColor);
+  closeSelToolbar();
+
+  if (selData.isTypeset) {
+    pendingSelection = { ...selData, color: chosenColor };
+    editingAnnoId = null;
+    const titleEl = document.getElementById('annoPopoverTitle');
+    const prev = document.getElementById('annoQuotePreview');
+    const inp = document.getElementById('annoInput');
+    const delBtn = document.getElementById('btnDeleteAnnoPop');
+    if (titleEl) titleEl.textContent = '添加排版标注';
+    if (prev) prev.textContent = `“${selData.quote}”`;
+    if (inp) {
+      inp.value = '';
+      autoSizeAnnoInput();
+    }
+    if (delBtn) delBtn.classList.add('hidden');
+    renderPopoverColorRow(chosenColor);
+    positionAnnoPopover(selData.rect);
+    setTimeout(() => inp?.focus(), 15);
+    return;
+  }
+
+  const anno = {
+    id: 'a_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+    secId: selData.secId,
+    cardId: selData.cardId || null,
+    lang: selData.lang || 'zh',
+    quote: selData.quote,
+    comment: '',
+    color: chosenColor,
+  };
+  if (!Array.isArray(state.review.inlineAnnos)) state.review.inlineAnnos = [];
+  state.review.inlineAnnos.push(anno);
+
+  try {
+    window.getSelection()?.removeAllRanges();
+  } catch {}
+
+  await persistReviewNow();
+  triggerRender();
+
+  // Open comment editor right below the freshly created highlight
+  const mk = document.querySelector(`mark.anno-mark[data-anno-id="${anno.id}"]`);
+  openAnnoEditorForExisting(anno.id, mk?.getBoundingClientRect() || selData.rect);
+}
+
+// Backward-compatible export name
+export function openAnnoPopoverForSelection(selData, colorId = null) {
+  return createHighlightFromSelection(selData, colorId);
 }
 
 export async function saveInlineAnno({ triggerAiFix = false } = {}) {
-  if (!pendingSelection) return;
-  const comment = document.getElementById('annoInput').value.trim();
-  const selSnapshot = { ...pendingSelection };
+  const comment = (document.getElementById('annoInput')?.value || '').trim();
 
-  // Typeset canvas / preview highlight annotations delegate to typesetView
-  if (selSnapshot.isTypeset) {
-    closeAnnoPopover();
+  if (pendingSelection?.isTypeset) {
+    const selSnap = { ...pendingSelection };
+    hideAnnoPopoverDom();
     window.dispatchEvent(
       new CustomEvent('pluto:typeset-add-anno', {
         detail: {
           kind: 'highlight',
-          quote: selSnapshot.quote,
+          quote: selSnap.quote,
           comment,
+          color: selSnap.color || activeAnnoColor,
           triggerAiFix,
         },
       })
@@ -70,21 +284,21 @@ export async function saveInlineAnno({ triggerAiFix = false } = {}) {
     return;
   }
 
-  const anno = {
-    id: 'a_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-    secId: selSnapshot.secId,
-    cardId: selSnapshot.cardId || null,
-    lang: selSnapshot.lang,
-    quote: selSnapshot.quote,
-    comment,
-  };
-  state.review.inlineAnnos.push(anno);
-  closeAnnoPopover();
+  if (!editingAnnoId) {
+    hideAnnoPopoverDom();
+    return;
+  }
+
+  const anno = (state.review.inlineAnnos || []).find(a => a.id === editingAnnoId);
+  hideAnnoPopoverDom();
+  if (!anno) return;
+
+  anno.comment = comment;
   await persistReviewNow();
   triggerRender();
 
   if (triggerAiFix) {
-    const scope = state.paperMode === 'cards' && anno.cardId ? 'card' : anno.cardId ? 'card' : 'section';
+    const scope = state.paperMode === 'cards' && anno.cardId ? 'card' : 'section';
     const targetId = scope === 'card' ? anno.cardId : anno.secId;
     window.dispatchEvent(
       new CustomEvent('pluto:ai-fix-anno', {
@@ -92,11 +306,12 @@ export async function saveInlineAnno({ triggerAiFix = false } = {}) {
       })
     );
   } else {
-    showToast(comment ? '已暂存划词批注' : '已高亮标注');
+    showToast(comment ? '已保存划词批注' : '已暂存高亮标注');
   }
 }
 
 export async function deleteInlineAnno(annoId) {
+  if (editingAnnoId === annoId) hideAnnoPopoverDom();
   state.review.inlineAnnos = (state.review.inlineAnnos || []).filter(a => a.id !== annoId);
   await persistReviewNow();
   triggerRender();
@@ -112,7 +327,9 @@ export function focusAnnoHighlight(annoId) {
 }
 
 export function focusAnnoCard(annoId) {
-  const card = document.querySelector(`.anno-card[data-anno-card="${annoId}"]`);
+  const card =
+    document.querySelector(`[data-rail-focus-anno="${annoId}"]`) ||
+    document.querySelector(`.anno-card[data-anno-card="${annoId}"]`);
   if (!card) return;
   card.scrollIntoView({ behavior: 'smooth', block: 'center' });
   card.style.borderColor = 'var(--primary)';
@@ -121,7 +338,22 @@ export function focusAnnoCard(annoId) {
   }, 1200);
 }
 
-function highlightTextInRoot(root, quote, annoId) {
+function createAnnoMarkEl(anno) {
+  const color = ANNO_COLORS.some(c => c.id === anno.color) ? anno.color : 'amber';
+  const mark = document.createElement('mark');
+  mark.className = `anno-mark anno-color-${color}`;
+  mark.dataset.annoId = anno.id;
+  mark.title = anno.comment ? `${anno.comment}（点击编辑）` : '点击编辑批注评论';
+  mark.addEventListener('click', e => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return; // Don't hijack drag selection
+    e.stopPropagation();
+    openAnnoEditorForExisting(anno.id, mark.getBoundingClientRect());
+  });
+  return mark;
+}
+
+function highlightTextInRoot(root, quote, anno) {
   if (!root || !quote) return false;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
@@ -135,29 +367,51 @@ function highlightTextInRoot(root, quote, annoId) {
   const textNodes = [];
   let n;
   while ((n = walker.nextNode())) textNodes.push(n);
+
+  // Fast path: match within a single text node
   for (const tn of textNodes) {
     const idx = tn.nodeValue.indexOf(quote);
     if (idx !== -1) {
       const range = document.createRange();
       range.setStart(tn, idx);
       range.setEnd(tn, idx + quote.length);
-      const mark = document.createElement('mark');
-      mark.className = 'anno-mark';
-      mark.dataset.annoId = annoId;
-      mark.title = '点击定位到对应批注';
-      mark.onclick = e => {
-        e.stopPropagation();
-        focusAnnoCard(annoId);
-      };
       try {
-        range.surroundContents(mark);
+        range.surroundContents(createAnnoMarkEl(anno));
         return true;
       } catch {
         return false;
       }
     }
   }
-  return false;
+
+  // Fallback path: match across inline tags (strong, em, code, cite-ref)
+  const segments = [];
+  let fullText = '';
+  for (const tn of textNodes) {
+    const start = fullText.length;
+    fullText += tn.nodeValue;
+    segments.push({ node: tn, start, end: fullText.length });
+  }
+  const matchStart = fullText.indexOf(quote);
+  if (matchStart === -1) return false;
+  const matchEnd = matchStart + quote.length;
+
+  let wrappedAny = false;
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (seg.end <= matchStart || seg.start >= matchEnd) continue;
+    const localStart = Math.max(0, matchStart - seg.start);
+    const localEnd = Math.min(seg.node.nodeValue.length, matchEnd - seg.start);
+    if (localEnd <= localStart) continue;
+    const range = document.createRange();
+    range.setStart(seg.node, localStart);
+    range.setEnd(seg.node, localEnd);
+    try {
+      range.surroundContents(createAnnoMarkEl(anno));
+      wrappedAny = true;
+    } catch {}
+  }
+  return wrappedAny;
 }
 
 export function applyHighlights() {
@@ -176,7 +430,7 @@ export function applyHighlights() {
     }
     for (const root of candidates) {
       if (root.textContent.includes(a.quote)) {
-        if (highlightTextInRoot(root, a.quote, a.id)) break;
+        if (highlightTextInRoot(root, a.quote, a)) break;
       }
     }
   }
@@ -209,7 +463,7 @@ export function copyAllNotes() {
       const cardTag = a.cardId ? ` / 卡片 ${a.cardId}` : '';
       lines.push(`${idx + 1}. 原文摘录（${a.lang === 'en' ? 'EN' : 'ZH'}${cardTag}）：`);
       lines.push(`> ${a.quote}`);
-      lines.push(`批注：${a.comment}`);
+      lines.push(`批注：${a.comment || '（仅高亮标记）'}`);
     });
     if (cardNotesLines.length) {
       lines.push(...cardNotesLines);
@@ -228,7 +482,7 @@ export function copyAllNotes() {
       totalCount++;
       const isBox = typeof fa.x === 'number' && typeof fa.y === 'number' && typeof fa.w === 'number' && typeof fa.h === 'number';
       if (isBox) {
-        figLines.push(`${i + 1}. [${fa.figureId}${fa.cardId ? ` / ${fa.cardId}` : ''} 框选] 区域(${Math.round(fa.x * 100)}%,${Math.round(fa.y * 100)}%,${Math.round(fa.w * 100)}%x${Math.round(fa.h * 100)}%)：${fa.comment}`);
+        figLines.push(`${i + 1}. [${fa.figureId}${fa.cardId ? ` / ${fa.cardId}` : ''} 框选] 区域(${Math.round(fa.x * 100)}%,${Math.round(fa.y * 100)}%,${Math.round(fa.w * 100)}%x${Math.round(fa.h * 100)}%)：${fa.comment || '（仅框选标记）'}`);
       } else {
         figLines.push(`${i + 1}. [${fa.figureId} 注释] ${fa.comment}`);
       }
@@ -272,7 +526,7 @@ export function copySingleCardForAI(cardId) {
   if (annos.length) {
     parts.push(
       `\n【本卡划词批注】\n` +
-        annos.map((a, i) => `${i + 1}. (${a.lang.toUpperCase()}) "${a.quote}" → ${a.comment}`).join('\n')
+        annos.map((a, i) => `${i + 1}. (${a.lang.toUpperCase()}) "${a.quote}" -> ${a.comment || '（仅高亮标记）'}`).join('\n')
     );
   }
   const cardFigs = getFiguresForCard(card);
@@ -284,7 +538,7 @@ export function copySingleCardForAI(cardId) {
         figAnnos
           .map((fa, i) => {
             const isBox = typeof fa.x === 'number' && typeof fa.y === 'number';
-            return `${i + 1}. [${fa.figureId} ${isBox ? '框选' : '注释'}] ${fa.comment}`;
+            return `${i + 1}. [${fa.figureId} ${isBox ? '框选' : '注释'}] ${fa.comment || '（仅框选标记）'}`;
           })
           .join('\n')
     );
@@ -296,40 +550,72 @@ export function copySingleCardForAI(cardId) {
 }
 
 export function initSelectionListeners() {
-  document.getElementById('btnAddInlineAnno').addEventListener('mousedown', e => {
+  syncColorDotsInToolbars();
+
+  const selMenu = document.getElementById('selColorMenu');
+  const rebuildSelMenu = () => {
+    if (!selMenu) return;
+    selMenu.innerHTML = renderColorSwatchesHtml(activeAnnoColor, 'data-sel-hl-color');
+    selMenu.querySelectorAll('[data-sel-hl-color]').forEach(btn => {
+      btn.addEventListener('mousedown', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        const col = btn.dataset.selHlColor;
+        const snap = pendingSelection ? { ...pendingSelection } : null;
+        if (snap) createHighlightFromSelection(snap, col);
+      });
+    });
+  };
+  rebuildSelMenu();
+
+  document.getElementById('btnAddInlineAnno')?.addEventListener('mousedown', e => {
     e.preventDefault();
-    openAnnoPopover();
+    const snap = pendingSelection ? { ...pendingSelection } : null;
+    if (snap) createHighlightFromSelection(snap, activeAnnoColor);
   });
-  document.getElementById('btnCloseAnnoPopover').addEventListener('click', closeAnnoPopover);
-  document.getElementById('btnCancelAnno').addEventListener('click', closeAnnoPopover);
-  document.getElementById('btnSaveAnno').addEventListener('click', () => saveInlineAnno({ triggerAiFix: false }));
+
+  document.getElementById('btnSelColorToggle')?.addEventListener('mousedown', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    rebuildSelMenu();
+    selMenu?.classList.toggle('hidden');
+  });
+
+  document.getElementById('btnCloseAnnoPopover')?.addEventListener('click', () => closeAnnoPopover({ autoSave: true }));
+  document.getElementById('btnDeleteAnnoPop')?.addEventListener('click', () => {
+    if (editingAnnoId) deleteInlineAnno(editingAnnoId);
+    else hideAnnoPopoverDom();
+  });
+  document.getElementById('btnSaveAnno')?.addEventListener('click', () => saveInlineAnno({ triggerAiFix: false }));
   const fixBtn = document.getElementById('btnFixAnno');
   if (fixBtn) {
     fixBtn.innerHTML = `<span>修改</span>${PLUTO_MINI_SVG}`;
     fixBtn.addEventListener('click', () => saveInlineAnno({ triggerAiFix: true }));
   }
+
   const annoInp = document.getElementById('annoInput');
-  const resizeAnno = () => {
-    annoInp.style.height = 'auto';
-    annoInp.style.height = `${Math.min(200, Math.max(68, annoInp.scrollHeight))}px`;
-  };
-  annoInp.addEventListener('input', resizeAnno);
-  annoInp.addEventListener('keydown', e => {
+  annoInp?.addEventListener('input', autoSizeAnnoInput);
+  annoInp?.addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
-      saveInlineAnno();
+      saveInlineAnno({ triggerAiFix: false });
     } else if (e.key === 'Escape') {
-      closeAnnoPopover();
+      closeAnnoPopover({ autoSave: true });
     }
   });
 
   document.addEventListener('mouseup', e => {
+    if (state.devMode) return;
     const inTypeset = state.workspace === 'typeset';
     if (state.workspace !== 'paper' && !inTypeset) return;
     if (!inTypeset && state.review.annoMode !== 'full') return;
     if (state.composingCardId) return;
-    if (e.target.closest('#selToolbar, #annoPopover, #wysiwygBubble, #citeAutoPopover, #citeRefPopover, .compose-box, .cards-rail, .doc-card-jump, button, textarea, input, select')) {
+    if (
+      e.target.closest(
+        '#selToolbar, #annoPopover, #wysiwygBubble, #citeAutoPopover, #citeRefPopover, .compose-box, .cards-rail, .doc-card-jump, button, textarea, input, select'
+      )
+    ) {
       return;
     }
     setTimeout(() => {
@@ -339,7 +625,7 @@ export function initSelectionListeners() {
         return;
       }
       const quote = sel.toString().replace(/\s+/g, ' ').trim();
-      if (quote.length < 2) {
+      if (quote.length < 1) {
         closeSelToolbar();
         return;
       }
@@ -370,8 +656,9 @@ export function initSelectionListeners() {
             quote,
             rect,
           };
+      syncColorDotsInToolbars();
       const tb = document.getElementById('selToolbar');
-      const left = Math.max(12, Math.min(rect.left + rect.width / 2 - 78, window.innerWidth - 185));
+      const left = Math.max(12, Math.min(rect.left + rect.width / 2 - 36, window.innerWidth - 96));
       const top = Math.max(12, rect.top - 42);
       tb.style.left = `${left}px`;
       tb.style.top = `${top}px`;
@@ -379,9 +666,13 @@ export function initSelectionListeners() {
     }, 10);
   });
 
+  // Click outside auto-saves comment & closes popover/toolbar
   document.addEventListener('mousedown', e => {
-    if (!e.target.closest('#selToolbar, #annoPopover')) {
+    if (!e.target.closest('#selToolbar')) {
       closeSelToolbar();
+    }
+    if (isAnnoPopoverOpen() && !e.target.closest('#annoPopover, mark.anno-mark')) {
+      closeAnnoPopover({ autoSave: true });
     }
   });
 }

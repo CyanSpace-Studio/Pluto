@@ -19,7 +19,7 @@ import {
 import { escHtml, copyText, showToast } from './utils.js';
 import { icon, PLUTO_MINI_SVG } from './icons.js';
 import { mdToHtml, detectLanguage } from './markdown.js';
-import { deleteInlineAnno, focusAnnoHighlight } from './annotations.js';
+import { deleteInlineAnno, focusAnnoHighlight, openAnnoEditorForExisting } from './annotations.js';
 import { bindAutoGrow } from './wysiwyg.js';
 import { openSettingsModal } from './settingsModal.js';
 
@@ -310,18 +310,19 @@ function renderVariantsBubbleHtml(m, scope, targetId, msgIdx) {
   `;
 }
 
-export function renderAiChatPanelHtml({ scope, targetId }) {
+export function renderAiChatPanelHtml({ scope, targetId, showAnnos = true }) {
   ensureGlobalFixListener();
   const isEn = state.langMode === 'en';
   const ctx = getContextSummary(scope, targetId);
   const thread = getThread(scope, targetId);
   const isBusy = pendingAiKeys.has(`${scope}:${targetId}`);
 
-  const annoListHtml = ctx.annos.length
-    ? `<div class="anno-list">${ctx.annos
+  const annoListHtml =
+    showAnnos && ctx.annos.length
+      ? `<div class="anno-list">${ctx.annos
         .map(
           a => `
-        <div class="anno-card" data-anno-card="${a.id}" data-focus-anno="${a.id}">
+        <div class="anno-card anno-color-${escHtml(a.color || 'amber')}" data-anno-card="${a.id}" data-focus-anno="${a.id}">
           <div class="anno-card-row">
             <div style="min-width:0;flex:1;">
               <div class="anno-card-quote">${scope === 'section' && a.cardId ? `[${escHtml(a.cardId)}] ` : ''}「${escHtml(
@@ -444,7 +445,9 @@ export function bindAiChatPanels(root) {
     panel.querySelectorAll('[data-focus-anno]').forEach(el => {
       el.addEventListener('click', e => {
         if (e.target.closest('[data-del-anno], [data-fix-inline-anno]')) return;
-        focusAnnoHighlight(el.dataset.focusAnno);
+        const annoId = el.dataset.focusAnno;
+        focusAnnoHighlight(annoId);
+        setTimeout(() => openAnnoEditorForExisting(annoId), 160);
       });
     });
     panel.querySelectorAll('[data-del-anno]').forEach(btn => {

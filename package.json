@@ -1,9 +1,12 @@
 {
   "name": "pluto-research-studio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
   "type": "module",
   "description": "Lightweight local-first academic Research Studio for bilingual paper writing, card-based review, citation curation, typesetting, and AI-assisted revision.",
+  "bin": {
+    "pluto": "./bin/pluto.mjs"
+  },
   "scripts": {
     "start": "node server.mjs"
   },

@@ -3,6 +3,7 @@
 exports/
 pluto.config.json
 .pluto-worktrees/
+.pluto-dev/
 
 # Local user manuscripts, bibliography, and private workspace data
 papers/

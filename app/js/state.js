@@ -115,6 +115,23 @@ export const state = {
   // Typeset UI state
   typeset: null,
   typesetLastResult: null,
+
+  // Dev Agent Mode (persisted across reloads & server restarts)
+  devMode: (() => {
+    try {
+      return localStorage.getItem('pluto_dev_mode') === '1';
+    } catch {
+      return false;
+    }
+  })(),
+  devDrawerOpen: (() => {
+    try {
+      return localStorage.getItem('pluto_dev_drawer') !== '0';
+    } catch {
+      return true;
+    }
+  })(),
+  devCaptureActive: false,
 };
 
 let onRender = () => {};

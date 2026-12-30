@@ -35,13 +35,14 @@ function renderSingleLangPane(card, lang, editable, showCornerBadge = false) {
     content = isEn ? card.en : card.zh;
   }
   const canEdit = editable && !card.locked && card.kind !== 'references' && card.kind !== 'figure';
+  const subField = isEn ? 'subheadingEn' : 'subheadingZh';
+  const hasSubhead = Boolean((card[subField] || '').trim());
   const cornerBadge = showCornerBadge
     ? `<span class="lang-corner-badge" aria-hidden="true">${isEn ? 'EN' : '中'}</span>`
     : '';
 
   return `
-    <div class="prose-pane ${showCornerBadge ? 'has-corner-badge' : ''}">
-      ${cornerBadge}
+    <div class="prose-pane ${showCornerBadge ? 'has-corner-badge' : ''} ${hasSubhead ? 'has-subhead' : 'no-subhead'}">
       ${renderSubheadingSlot(card, lang, canEdit)}
       <div class="prose-body card-prose paper-serif ${canEdit ? 'is-wysiwyg' : ''}"
            data-sec-id="${card.sectionId}"
@@ -51,6 +52,7 @@ function renderSingleLangPane(card, lang, editable, showCornerBadge = false) {
            data-placeholder="${isEn ? 'Write English text (Markdown & @cite supported)...' : '输入正文（支持 Markdown 快捷语法与 @ / /cite 引用）...'}">${
              content || ''
            }</div>
+      ${cornerBadge}
     </div>
   `;
 }

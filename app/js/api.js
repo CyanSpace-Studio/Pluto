@@ -18,6 +18,7 @@ async function req(url, options = {}) {
 }
 
 export const api = {
+  getSystemInfo: () => req('/api/system/info'),
   getPapers: () => req('/api/papers'),
   createPaper: (payload = {}) =>
     req('/api/papers', {
@@ -254,5 +255,57 @@ export const api = {
     req(`/api/papers/${encodeURIComponent(paperId)}/typeset/checkout`, {
       method: 'POST',
       body: JSON.stringify({ version }),
+    }),
+
+  // Dev Agent (self-modification of Pluto app, persistent across restarts)
+  getDevState: () => req('/api/dev/state'),
+  getDevConfig: () => req('/api/dev/config'),
+  saveDevConfig: cfg =>
+    req('/api/dev/config', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    }),
+  addDevAnnotation: payload =>
+    req('/api/dev/annotations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateDevAnnotation: (id, patch) =>
+    req(`/api/dev/annotations/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  deleteDevAnnotation: id =>
+    req(`/api/dev/annotations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  clearDevAnnotations: () =>
+    req('/api/dev/annotations', {
+      method: 'DELETE',
+    }),
+  clearDevHistory: () =>
+    req('/api/dev/history', {
+      method: 'DELETE',
+    }),
+  runDevTask: payload =>
+    req('/api/dev/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getDevTask: id => req(`/api/dev/tasks/${encodeURIComponent(id)}`),
+  cancelDevTask: id =>
+    req(`/api/dev/tasks/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  rollbackDevTask: id =>
+    req(`/api/dev/tasks/${encodeURIComponent(id)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  restartPlutoServer: () =>
+    req('/api/dev/restart', {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'manual' }),
     }),
 };

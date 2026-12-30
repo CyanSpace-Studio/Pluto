@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   parseBibTeX,
@@ -19,22 +19,50 @@ import {
 } from './app/js/bibtex.js';
 import { mdToHtml, detectLanguage } from './app/js/markdown.js';
 import { createAiEngine } from './lib/aiEngine.mjs';
+import { createDevAgent } from './lib/devAgent.mjs';
+import { resolveDataDir, resolveAiConfigPath } from './lib/vault.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = __dirname;
 const APP_DIR = path.join(ROOT, 'app');
-const PAPERS_DIR = path.join(ROOT, 'papers');
-const LIB_DIR = path.join(ROOT, 'library');
+
+function parseServerCliArgs(argv) {
+  let dataDir = '';
+  let port = null;
+  let host = '';
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if ((a === '--data' || a === '-d') && argv[i + 1]) {
+      dataDir = argv[++i];
+    } else if (a.startsWith('--data=')) {
+      dataDir = a.slice(7);
+    } else if ((a === '--port' || a === '-p') && argv[i + 1]) {
+      port = Number(argv[++i]);
+    } else if (a.startsWith('--port=')) {
+      port = Number(a.slice(7));
+    } else if ((a === '--host' || a === '-H') && argv[i + 1]) {
+      host = argv[++i];
+    } else if (a.startsWith('--host=')) {
+      host = a.slice(7);
+    }
+  }
+  return { dataDir, port, host };
+}
+
+const CLI_ARGS = parseServerCliArgs(process.argv.slice(2));
+const DATA_DIR = resolveDataDir({ appRoot: ROOT, explicitDir: CLI_ARGS.dataDir });
+const PAPERS_DIR = path.join(DATA_DIR, 'papers');
+const LIB_DIR = path.join(DATA_DIR, 'library');
 const BIB_PATH = path.join(LIB_DIR, 'references.bib');
 const META_PATH = path.join(LIB_DIR, 'meta.json');
 const REF_HISTORY_PATH = path.join(LIB_DIR, 'ref_history.json');
-const AI_CONFIG_PATH = path.join(ROOT, 'pluto.config.json');
+const AI_CONFIG_PATH = resolveAiConfigPath({ appRoot: ROOT, dataDir: DATA_DIR });
 const PDF_SCRIPT_PATH = path.join(ROOT, 'scripts', 'extract_pdf.py');
 const TYPESET_SCRIPT_PATH = path.join(ROOT, 'scripts', 'typeset_build.py');
 
-const PORT = Number(process.env.PORT || 4173);
-const HOST = process.env.HOST || '127.0.0.1';
+const PORT = Number(CLI_ARGS.port || process.env.PORT || 4173);
+const HOST = CLI_ARGS.host || process.env.HOST || '127.0.0.1';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -213,26 +241,26 @@ function ensureSectionBaseline(paths, paper, cards, secId) {
 }
 
 function tryGitCommit(relPaths, commitMessage) {
-  const gitDir = path.join(ROOT, '.git');
+  const gitDir = path.join(DATA_DIR, '.git');
   if (!fs.existsSync(gitDir)) return { committed: false, gitHash: '' };
   try {
-    const existing = (relPaths || []).filter(p => fs.existsSync(path.join(ROOT, p)));
+    const existing = (relPaths || []).filter(p => fs.existsSync(path.join(DATA_DIR, p)));
     if (!existing.length) return { committed: false, gitHash: '' };
-    execFileSync('git', ['add', '--', ...existing], { cwd: ROOT });
+    execFileSync('git', ['add', '--', ...existing], { cwd: DATA_DIR });
     const staged = execFileSync('git', ['diff', '--cached', '--name-only'], {
-      cwd: ROOT,
+      cwd: DATA_DIR,
       encoding: 'utf8',
     }).trim();
     if (!staged) {
       const head = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
-        cwd: ROOT,
+        cwd: DATA_DIR,
         encoding: 'utf8',
       }).trim();
       return { committed: false, gitHash: head };
     }
-    execFileSync('git', ['commit', '-m', commitMessage], { cwd: ROOT });
+    execFileSync('git', ['commit', '-m', commitMessage], { cwd: DATA_DIR });
     const hash = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
-      cwd: ROOT,
+      cwd: DATA_DIR,
       encoding: 'utf8',
     }).trim();
     return { committed: true, gitHash: hash };
@@ -535,17 +563,17 @@ function buildStandaloneExportHtml({ paper, cards, figures, review, libEntries }
 }
 
 function getGitStatus() {
-  const gitDir = path.join(ROOT, '.git');
+  const gitDir = path.join(DATA_DIR, '.git');
   if (!fs.existsSync(gitDir)) {
     return { initialized: false, branch: '', changes: [], commits: [] };
   }
   try {
     const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-      cwd: ROOT,
+      cwd: DATA_DIR,
       encoding: 'utf8',
     }).trim();
     const statusRaw = execFileSync('git', ['status', '--short'], {
-      cwd: ROOT,
+      cwd: DATA_DIR,
       encoding: 'utf8',
     }).trim();
     const changes = statusRaw
@@ -559,7 +587,7 @@ function getGitStatus() {
       const logRaw = execFileSync(
         'git',
         ['log', '-n', '12', '--pretty=format:%H|%h|%s|%ci'],
-        { cwd: ROOT, encoding: 'utf8' }
+        { cwd: DATA_DIR, encoding: 'utf8' }
       ).trim();
       commits = logRaw
         ? logRaw.split(/\r?\n/).map(line => {
@@ -864,6 +892,54 @@ const aiEngine = createAiEngine({
   writeJsonAtomic,
 });
 
+const devAgent = createDevAgent({
+  appRoot: ROOT,
+  dataDir: DATA_DIR,
+  configPath: AI_CONFIG_PATH,
+  host: HOST,
+  port: PORT,
+});
+
+let restartScheduled = false;
+function scheduleGracefulRestart() {
+  if (restartScheduled) return;
+  restartScheduled = true;
+  const supervised = process.env.PLUTO_SUPERVISED === '1';
+  setTimeout(() => {
+    if (!supervised) {
+      const helperPath = path.join(ROOT, 'lib', 'devRestart.mjs');
+      const payload = JSON.stringify({
+        oldPid: process.pid,
+        serverPath: __filename,
+        args: process.argv.slice(2),
+        cwd: ROOT,
+        env: {
+          PORT: String(PORT),
+          HOST,
+          PLUTO_DATA_DIR: DATA_DIR,
+        },
+      });
+      try {
+        const helper = spawn(process.execPath, [helperPath, payload], {
+          cwd: ROOT,
+          detached: true,
+          stdio: 'ignore',
+        });
+        helper.unref();
+      } catch (err) {
+        console.error('[Pluto restart helper failed]', err);
+      }
+    }
+    try {
+      server.closeAllConnections?.();
+      server.close(() => process.exit(supervised ? 75 : 0));
+    } catch {
+      process.exit(supervised ? 75 : 0);
+    }
+    setTimeout(() => process.exit(supervised ? 75 : 0), 500).unref?.();
+  }, 140);
+}
+
 function loadAiConfig() {
   return aiEngine.loadAiConfig();
 }
@@ -888,12 +964,18 @@ function parseJsonLoose(raw) {
   return null;
 }
 
+function getWorktreeGitRoot() {
+  if (fs.existsSync(path.join(DATA_DIR, '.git'))) return DATA_DIR;
+  if (fs.existsSync(path.join(ROOT, '.git'))) return ROOT;
+  return '';
+}
+
 function tryCreateEphemeralWorktree(wtDir) {
-  const gitDir = path.join(ROOT, '.git');
-  if (!fs.existsSync(gitDir)) return false;
+  const gitRoot = getWorktreeGitRoot();
+  if (!gitRoot) return false;
   try {
     fs.mkdirSync(path.dirname(wtDir), { recursive: true });
-    execFileSync('git', ['worktree', 'add', '--detach', '--quiet', wtDir, 'HEAD'], { cwd: ROOT });
+    execFileSync('git', ['worktree', 'add', '--detach', '--quiet', wtDir, 'HEAD'], { cwd: gitRoot });
     return true;
   } catch {
     return false;
@@ -901,13 +983,16 @@ function tryCreateEphemeralWorktree(wtDir) {
 }
 
 function cleanupEphemeralWorktree(wtDir) {
+  const gitRoot = getWorktreeGitRoot();
   try {
-    execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: ROOT });
-  } catch {
-    try {
-      fs.rmSync(wtDir, { recursive: true, force: true });
-    } catch {}
-  }
+    if (gitRoot) {
+      execFileSync('git', ['worktree', 'remove', '--force', wtDir], { cwd: gitRoot });
+      return;
+    }
+  } catch {}
+  try {
+    fs.rmSync(wtDir, { recursive: true, force: true });
+  } catch {}
 }
 
 async function callConfiguredAI(opts) {
@@ -1303,6 +1388,96 @@ async function refinePaperWithAI(generated) {
 async function handleApi(req, res, pathname, searchParams = new URLSearchParams()) {
   const method = req.method || 'GET';
 
+  // GET /api/system/info (active Vault path, AI config path, server version)
+  if (method === 'GET' && pathname === '/api/system/info') {
+    const pkg = readJson(path.join(ROOT, 'package.json'), { version: '1.0.0' }) || { version: '1.0.0' };
+    return sendJson(res, 200, {
+      name: 'Pluto Research Studio',
+      version: pkg.version || '1.0.0',
+      pid: process.pid,
+      dataDir: DATA_DIR,
+      aiConfigPath: AI_CONFIG_PATH,
+      devStateDir: devAgent.devStateDir,
+      appRoot: ROOT,
+      host: HOST,
+      port: PORT,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Dev Agent REST APIs (persistent across restarts, detached worker)
+  // -------------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/dev/state') {
+    return sendJson(res, 200, devAgent.getStatePayload());
+  }
+
+  if (method === 'GET' && pathname === '/api/dev/config') {
+    return sendJson(res, 200, devAgent.getPublicDevConfig());
+  }
+
+  if (method === 'PUT' && pathname === '/api/dev/config') {
+    const body = await readBody(req);
+    return sendJson(res, 200, devAgent.saveDevConfig(body));
+  }
+
+  if (method === 'POST' && pathname === '/api/dev/annotations') {
+    const body = await readBody(req);
+    return sendJson(res, 201, devAgent.addAnnotation(body));
+  }
+
+  if (method === 'DELETE' && pathname === '/api/dev/annotations') {
+    return sendJson(res, 200, devAgent.clearAnnotations());
+  }
+
+  const devAnnoMatch = pathname.match(/^\/api\/dev\/annotations\/([^/]+)$/);
+  if (devAnnoMatch) {
+    const annoId = devAnnoMatch[1];
+    if (!isValidId(annoId)) return sendError(res, 400, 'Invalid annotation ID');
+    if (method === 'PUT') {
+      const body = await readBody(req);
+      const out = devAgent.updateAnnotation(annoId, body);
+      return out ? sendJson(res, 200, out) : sendError(res, 404, 'Annotation not found');
+    }
+    if (method === 'DELETE') {
+      return sendJson(res, 200, devAgent.removeAnnotation(annoId));
+    }
+  }
+
+  if (method === 'DELETE' && pathname === '/api/dev/history') {
+    return sendJson(res, 200, devAgent.clearHistory());
+  }
+
+  if (method === 'POST' && pathname === '/api/dev/run') {
+    const body = await readBody(req);
+    const out = devAgent.startTask(body);
+    return sendJson(res, out.ok ? 200 : 400, out);
+  }
+
+  const devTaskMatch = pathname.match(/^\/api\/dev\/tasks\/([^/]+)(?:\/(cancel|rollback))?$/);
+  if (devTaskMatch) {
+    const taskId = devTaskMatch[1];
+    const action = devTaskMatch[2] || '';
+    if (!isValidId(taskId)) return sendError(res, 400, 'Invalid task ID');
+    if (method === 'GET' && !action) {
+      const task = devAgent.getTaskMeta(taskId);
+      return task ? sendJson(res, 200, task) : sendError(res, 404, 'Dev task not found');
+    }
+    if (method === 'POST' && action === 'cancel') {
+      const out = devAgent.cancelTask(taskId);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    }
+    if (method === 'POST' && action === 'rollback') {
+      const out = devAgent.rollbackTask(taskId);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    }
+  }
+
+  if (method === 'POST' && pathname === '/api/dev/restart') {
+    sendJson(res, 200, { ok: true, restarting: true, pid: process.pid });
+    scheduleGracefulRestart();
+    return;
+  }
+
   // GET /api/ai/config
   if (method === 'GET' && pathname === '/api/ai/config') {
     return sendJson(res, 200, aiEngine.getPublicAiConfig());
@@ -1585,19 +1760,19 @@ ${out.ok ? 'setTimeout(function(){try{window.close();}catch(e){}},1200);' : ''}<
     try {
       const pathsToStage = [];
       for (const rel of ['papers', 'library', '.gitignore']) {
-        if (fs.existsSync(path.join(ROOT, rel))) pathsToStage.push(rel);
+        if (fs.existsSync(path.join(DATA_DIR, rel))) pathsToStage.push(rel);
       }
       if (pathsToStage.length > 0) {
-        execFileSync('git', ['add', '--', ...pathsToStage], { cwd: ROOT });
+        execFileSync('git', ['add', '--', ...pathsToStage], { cwd: DATA_DIR });
       }
       const stagedCheck = execFileSync('git', ['diff', '--cached', '--name-only'], {
-        cwd: ROOT,
+        cwd: DATA_DIR,
         encoding: 'utf8',
       }).trim();
       if (!stagedCheck) {
         return sendJson(res, 200, { committed: false, message: 'No changes in papers/ or library/ to commit', ...getGitStatus() });
       }
-      execFileSync('git', ['commit', '-m', message], { cwd: ROOT });
+      execFileSync('git', ['commit', '-m', message], { cwd: DATA_DIR });
       return sendJson(res, 200, { committed: true, ...getGitStatus() });
     } catch (err) {
       return sendError(res, 500, `Git snapshot failed: ${err.message}`);
@@ -2637,7 +2812,7 @@ ${out.ok ? 'setTimeout(function(){try{window.close();}catch(e){}},1200);' : ''}<
       // Fast single-pass academic multi-variant synthesis for cards & compact scopes (avoids 2x serial latency);
       // for very long full-section / manuscript scopes (>2200 chars), use 2-phase planner + parallel branches to avoid output truncation.
       const runId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-      const wtBaseDir = path.join(ROOT, '.pluto-worktrees');
+      const wtBaseDir = path.join(getWorktreeGitRoot() || DATA_DIR, '.pluto-worktrees');
       let anyGitWorktree = false;
       let variants = [];
 
@@ -3363,4 +3538,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`Pluto Research Studio running at http://${HOST}:${PORT}`);
+  console.log(`Pluto Vault (DATA_DIR): ${DATA_DIR}`);
 });

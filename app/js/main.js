@@ -37,6 +37,12 @@ import { decorateInlineCitations, closeCitePopover } from './citations.js';
 import { closeVersionPopovers } from './versionControl.js';
 import { closeCiteAutocomplete, closeWysiwygBubble } from './wysiwyg.js';
 import { renameTagGlobally, deleteTagGlobally } from './tagPicker.js';
+import {
+  initDevAgent,
+  toggleDevMode,
+  applyDevReadOnlyLock,
+  handleDevKeydown,
+} from './devAgent.js';
 
 let docScrollSpyBound = false;
 let docScrollTicking = false;
@@ -95,6 +101,9 @@ function injectStaticIcons() {
   document.getElementById('sbTypesetIcon').innerHTML = icon('fileCode', 15);
   document.getElementById('sbTagIcon').innerHTML = icon('tag', 14);
   document.getElementById('sbSettingsIcon').innerHTML = icon('settings', 15);
+  document.getElementById('sbDevIcon').innerHTML = icon('wrench', 15);
+  const modDevBtn = document.getElementById('btnModDev');
+  if (modDevBtn) modDevBtn.innerHTML = `${icon('wrench', 14)}<span>Dev</span>`;
   document.getElementById('btnMobileMenu').innerHTML = icon('menu', 15);
   document.getElementById('btnMobileMenuMod').innerHTML = icon('menu', 15);
   document.getElementById('btnToggleRightRail').innerHTML = icon('panelRight', 15);
@@ -233,7 +242,7 @@ function renderShellAndHeader() {
   });
 
   const railBtn = document.getElementById('btnToggleRightRail');
-  railBtn.classList.toggle('hidden', !(inPaper && state.paperMode === 'cards'));
+  railBtn.classList.toggle('hidden', !inPaper);
   railBtn.classList.toggle('active', state.rightRailOpen);
 
   const annoMode = state.review.annoMode || 'full';
@@ -322,7 +331,7 @@ function renderApp() {
   renderShellAndHeader();
   const root = document.getElementById('appRoot');
   closeSelToolbar();
-  closeAnnoPopover();
+  closeAnnoPopover({ autoSave: false });
   closeFigPopover();
   closeCitePopover();
   closeVersionPopovers();
@@ -331,6 +340,7 @@ function renderApp() {
 
   if (state.workspace === 'library') {
     renderLibraryView(root);
+    applyDevReadOnlyLock();
     return;
   }
   if (!state.paper) {
@@ -366,14 +376,17 @@ function renderApp() {
   }
   if (state.workspace === 'versions') {
     renderVersionsView(root);
+    applyDevReadOnlyLock();
     return;
   }
   if (state.workspace === 'materials') {
     renderMaterialsView(root);
+    applyDevReadOnlyLock();
     return;
   }
   if (state.workspace === 'typeset') {
     renderTypesetView(root);
+    applyDevReadOnlyLock();
     return;
   }
   if (state.paperMode === 'doc') {
@@ -392,6 +405,7 @@ function renderApp() {
   if (state.review.annoMode === 'full') {
     applyHighlights();
   }
+  applyDevReadOnlyLock();
 }
 
 function openCommandPalette() {
@@ -416,8 +430,10 @@ function openCommandPalette() {
     const out = [];
 
     const actions = [
-      { kind: 'action', label: '打开设置', sub: '常规 / AI 配置 / 导入导出', iconName: 'settings', run: () => openSettingsModal('general') },
+      { kind: 'action', label: '打开设置', sub: '常规 / AI 配置 / Dev Agent / 导入导出', iconName: 'settings', run: () => openSettingsModal('general') },
       { kind: 'action', label: 'AI 配置', sub: '本机 CLI 探测 / OAuth / API Key', iconName: 'sparkles', run: () => openSettingsModal('ai') },
+      { kind: 'action', label: '切换 Dev Agent 模式', sub: '禁止编辑保留点击 / 按 D 锁屏框选改造 Pluto', iconName: 'wrench', run: () => toggleDevMode() },
+      { kind: 'action', label: 'Dev Agent 配置', sub: '编码 CLI / 自动备份 / 自动重启', iconName: 'wrench', run: () => openSettingsModal('dev') },
       { kind: 'action', label: '导入新论文', sub: '.md / .pdf / .html', iconName: 'folderPlus', run: () => openSettingsModal('importPaper') },
       { kind: 'action', label: '导出与备份', sub: 'LaTeX / Markdown / HTML / BibTeX', iconName: 'download', run: () => openSettingsModal('export') },
       { kind: 'action', label: '打开版本历史', sub: '卡片修订与 Git 快照', iconName: 'history', run: () => { state.workspace = 'versions'; triggerRender(); } },
@@ -557,6 +573,8 @@ function bindGlobalControls() {
   document.getElementById('btnSbNewPaper').addEventListener('click', () => openSettingsModal('importPaper'));
   document.getElementById('btnSbSettings').addEventListener('click', () => openSettingsModal('general'));
   document.getElementById('btnModSettings').addEventListener('click', () => openSettingsModal('general'));
+  document.getElementById('btnSbDev').addEventListener('click', () => toggleDevMode());
+  document.getElementById('btnModDev')?.addEventListener('click', () => toggleDevMode());
   document.getElementById('menuOpenExport').addEventListener('click', () => {
     state.showMoreMenu = false;
     document.getElementById('moreMenuDropdown').classList.add('hidden');
@@ -657,6 +675,7 @@ function bindGlobalControls() {
   });
 
   document.addEventListener('keydown', e => {
+    if (handleDevKeydown(e)) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       openCommandPalette();
@@ -675,7 +694,7 @@ function bindGlobalControls() {
     }
     if (e.key === 'Escape') {
       closeModal();
-      closeAnnoPopover();
+      closeAnnoPopover({ autoSave: true });
       closeFigPopover();
       closeCitePopover();
       closeVersionPopovers();
@@ -756,6 +775,7 @@ async function bootstrap() {
 
     applyInitialHash();
     renderApp();
+    initDevAgent();
   } catch (err) {
     document.getElementById('appRoot').innerHTML = `
       <div class="review-card" style="border-color:var(--error);">

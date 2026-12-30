@@ -72,10 +72,17 @@
       </nav>
 
       <div class="sb-footer">
-        <button id="btnSbSettings" type="button" class="sb-item sb-ie-btn" title="设置 (⌘,)">
-          <span id="sbSettingsIcon" class="sb-icon"></span>
-          <span class="sb-label">设置</span>
-        </button>
+        <div class="sb-footer-row">
+          <button id="btnSbSettings" type="button" class="sb-item sb-ie-btn" title="设置 (⌘,)">
+            <span id="sbSettingsIcon" class="sb-icon"></span>
+            <span class="sb-label">设置</span>
+          </button>
+          <button id="btnSbDev" type="button" class="sb-item sb-dev-btn" title="Pluto Dev Agent（点击开关 Dev 模式，按 D 键锁屏框选）">
+            <span id="sbDevIcon" class="sb-icon"></span>
+            <span class="sb-label">Dev</span>
+            <span id="sbDevDot" class="sb-dev-dot hidden"></span>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -133,6 +140,7 @@
             </div>
             <div class="hdr-controls">
               <button id="btnModSettings" type="button" class="btn-subtle">设置</button>
+              <button id="btnModDev" type="button" class="btn-subtle btn-mod-dev" title="Pluto Dev Agent（按 D 键锁屏框选）"></button>
             </div>
           </div>
         </div>
@@ -155,23 +163,34 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <!-- Floating selection toolbar (read-only / locked fallback) -->
-  <div id="selToolbar" role="toolbar" aria-label="Selection comment toolbar">
-    <button type="button" id="btnAddInlineAnno">划词标注</button>
+  <!-- Floating selection toolbar (read-only / locked / typeset fallback) -->
+  <div id="selToolbar" role="toolbar" aria-label="Selection highlight toolbar">
+    <span class="wb-hl-group">
+      <button type="button" id="btnAddInlineAnno" class="sel-hl-dot-btn" title="高亮标注">
+        <span class="hl-dot-circle hl-c-amber" id="selToolbarColorDot"></span>
+      </button>
+      <button type="button" id="btnSelColorToggle" class="sel-hl-caret-btn" title="选择高亮颜色">▾</button>
+      <div id="selColorMenu" class="hl-color-menu hidden" role="menu"></div>
+    </span>
   </div>
 
-  <!-- Floating inline comment composer -->
-  <div id="annoPopover" role="dialog" aria-label="Add inline comment">
+  <!-- Floating inline comment composer / editor -->
+  <div id="annoPopover" role="dialog" aria-label="Edit inline annotation">
     <div class="popover-hdr">
-      <span>添加划词标注</span>
-      <button type="button" id="btnCloseAnnoPopover" class="icon-close">×</button>
+      <span id="annoPopoverTitle">编辑划词标注</span>
+      <div class="anno-pop-hdr-right">
+        <div id="annoPopoverColors" class="anno-pop-colors" aria-label="高亮颜色"></div>
+        <button type="button" id="btnCloseAnnoPopover" class="icon-close" title="关闭并暂存">×</button>
+      </div>
     </div>
     <div id="annoQuotePreview" class="anno-quote-box"></div>
-    <textarea id="annoInput" rows="2" placeholder="输入批注内容（可留空仅高亮标注，⌘/Ctrl + Enter 暂存）..."></textarea>
+    <textarea id="annoInput" rows="2" placeholder="输入批注评论（可留空，点击空白处自动暂存，⌘/Ctrl + Enter 保存）..."></textarea>
     <div class="popover-actions">
-      <button type="button" id="btnCancelAnno" class="btn-subtle">取消</button>
-      <button type="button" id="btnSaveAnno" class="btn-subtle">暂存</button>
-      <button type="button" id="btnFixAnno" class="btn-primary btn-pluto-fix">修改</button>
+      <button type="button" id="btnDeleteAnnoPop" class="btn-subtle btn-danger-text">删除</button>
+      <div style="display:flex;gap:0.45rem;margin-left:auto;">
+        <button type="button" id="btnSaveAnno" class="btn-subtle">暂存</button>
+        <button type="button" id="btnFixAnno" class="btn-primary btn-pluto-fix">修改</button>
+      </div>
     </div>
   </div>
 
@@ -179,6 +198,9 @@
   <div id="modalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
     <div id="modalContent" class="modal-card"></div>
   </div>
+
+  <!-- Persistent Dev Agent Root (survives view switches & Pluto restarts) -->
+  <div id="devAgentRoot"></div>
 
   <script type="module" src="/js/main.js"></script>
 </body>

@@ -19,6 +19,8 @@ let mdExportLang = 'both';
 let selectedImportFile = null;
 let selectedImportMeta = null;
 let aiCfgCache = null;
+let devCfgCache = null;
+let systemInfoCache = null;
 
 // AI Settings local UI state
 let draftAiMode = 'probe'; // 'probe' | 'oauth' | 'apikey'
@@ -109,7 +111,14 @@ export async function openSettingsModal(initialTab = 'general') {
   pkcePendingUrl = '';
 
   try {
-    aiCfgCache = await api.getAiConfig();
+    const [aiCfg, devCfg, sysInfo] = await Promise.all([
+      api.getAiConfig(),
+      api.getDevConfig().catch(() => null),
+      api.getSystemInfo().catch(() => null),
+    ]);
+    aiCfgCache = aiCfg;
+    devCfgCache = devCfg;
+    systemInfoCache = sysInfo;
     state.aiConfigured = Boolean(aiCfgCache?.configured);
   } catch {
     aiCfgCache = {
@@ -711,10 +720,122 @@ function renderAiTabHtml() {
   `;
 }
 
+function renderDevTabHtml() {
+  const dc = devCfgCache || {
+    engine: 'auto',
+    model: '',
+    permissionMode: 'workspace',
+    autoSnapshot: true,
+    autoRestart: true,
+    customCommand: '',
+    extraPrompt: '',
+    configured: false,
+    activeSummary: '自动选择最佳本机 CLI',
+    availableEngines: [],
+    appRoot: '',
+    devStateDir: '',
+  };
+  const engines = Array.isArray(dc.availableEngines) ? dc.availableEngines : [];
+  const engineOpts = [
+    `<option value="auto" ${dc.engine === 'auto' ? 'selected' : ''}>自动选择最佳本机编码 CLI（推荐）</option>`,
+    ...engines.map(
+      c =>
+        `<option value="${escHtml(c.id)}" ${dc.engine === c.id ? 'selected' : ''}>${escHtml(c.name)}${
+          c.installed ? ' (已安装)' : ' (未安装)'
+        }</option>`
+    ),
+    `<option value="custom" ${dc.engine === 'custom' ? 'selected' : ''}>自定义命令</option>`,
+  ].join('');
+
+  return `
+    <div class="ai-settings-wrap">
+      <div class="ai-status-bar ${dc.configured ? 'is-ready' : ''}">
+        <div class="ai-status-left">
+          <span class="ai-status-dot ${dc.configured ? 'is-ready' : ''}"></span>
+          <div>
+            <div class="ai-status-title">${dc.configured ? 'Dev Agent 就绪' : '尚未检测到可用编码引擎'}</div>
+            <div class="subtitle-meta">${escHtml(dc.activeSummary || '')}</div>
+          </div>
+        </div>
+        <span class="dev-cfg-tag">支持重启续跑</span>
+      </div>
+
+      <div class="editor-grid-2">
+        <div>
+          <label class="field-label">Dev 编码引擎 (Coding CLI)</label>
+          <select id="devEngineSel" class="select-input">${engineOpts}</select>
+        </div>
+        <div>
+          <label class="field-label">模型覆盖（可选）</label>
+          <input id="devModelInput" class="text-input" value="${escHtml(dc.model || '')}" placeholder="留空跟随 CLI 默认模型" />
+        </div>
+      </div>
+
+      <div id="devCustomCmdRow" class="${dc.engine === 'custom' ? '' : 'hidden'}">
+        <label class="field-label">自定义执行命令（支持 {{PROMPT_FILE}} 或从 stdin 读取提示词）</label>
+        <input id="devCustomCmdInput" class="text-input" value="${escHtml(dc.customCommand || '')}" placeholder="例如：opencode run &quot;$(cat {{PROMPT_FILE}})&quot;" />
+      </div>
+
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">代码修改权限级别</div>
+          <div class="subtitle-meta">「工作区自动改码」仅自动编辑 Pluto 源码并做语法校验；「完全自主」跳过全部命令行确认</div>
+        </div>
+        <select id="devPermMode" class="select-input" style="width:auto;">
+          <option value="workspace" ${dc.permissionMode !== 'full' ? 'selected' : ''}>工作区自动改码（推荐）</option>
+          <option value="full" ${dc.permissionMode === 'full' ? 'selected' : ''}>完全自主模式</option>
+        </select>
+      </div>
+
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">改前自动备份（支持一键回滚）</div>
+          <div class="subtitle-meta">每次 Dev Agent 修改源码前自动留存文件快照，不污染论文数据与 Git 记录</div>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:0.45rem;font-size:0.78rem;font-weight:600;cursor:pointer;">
+          <input type="checkbox" id="devAutoSnapshot" ${dc.autoSnapshot !== false ? 'checked' : ''} />
+          <span>开启</span>
+        </label>
+      </div>
+
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">后端源码变更后自动重启 Pluto 服务</div>
+          <div class="subtitle-meta">当修改 server.mjs / lib / bin 且语法校验通过时自动平滑重启，Dev 对话与状态持久保留</div>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:0.45rem;font-size:0.78rem;font-weight:600;cursor:pointer;">
+          <input type="checkbox" id="devAutoRestart" ${dc.autoRestart !== false ? 'checked' : ''} />
+          <span>开启</span>
+        </label>
+      </div>
+
+      <div>
+        <label class="field-label">自定义开发规范 / 补充系统指令（可选）</label>
+        <textarea id="devExtraPrompt" class="editor-textarea" rows="3" style="min-height:74px;font-family:inherit;" placeholder="例如：优先保持界面简洁紧凑、按钮统一使用圆角风格...">${escHtml(
+          dc.extraPrompt || ''
+        )}</textarea>
+      </div>
+
+      <div class="settings-row">
+        <div style="min-width:0;flex:1;">
+          <div class="settings-row-title">Pluto 应用源码目录 & Dev 持久化目录</div>
+          <div class="subtitle-meta" style="word-break:break-all;">源码：${escHtml(dc.appRoot || '')}</div>
+          <div class="subtitle-meta" style="word-break:break-all;">状态：${escHtml(dc.devStateDir || '')}</div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
+        <button type="button" class="btn-primary" id="btnSaveDevCfg">保存 Dev Agent 配置</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderSettingsModal() {
   const pid = encodeURIComponent(state.paperId);
   const paperName = state.paper?.badge || state.paperId;
   const aiReady = Boolean(aiCfgCache?.configured);
+  const devReady = Boolean(devCfgCache?.configured);
   const annoMode = state.review.annoMode || 'full';
 
   let bodyHtml = '';
@@ -758,6 +879,21 @@ function renderSettingsModal() {
         </div>
 
         <div class="settings-row">
+          <div style="min-width:0;flex:1;">
+            <div class="settings-row-title">数据目录 (Vault)</div>
+            <div class="subtitle-meta" style="word-break:break-all;">${escHtml(
+              systemInfoCache?.dataDir || '本地默认目录'
+            )}</div>
+            <div class="subtitle-meta" style="margin-top:0.15rem;">终端运行 <code>pluto use ~/PlutoVault</code> 可切换至任意独立同步目录（如 iCloud / Syncthing / 私有 Git 库）</div>
+          </div>
+          ${
+            systemInfoCache?.dataDir
+              ? `<button type="button" class="btn-subtle btn-xs" id="btnCopyVaultDir">复制路径</button>`
+              : ''
+          }
+        </div>
+
+        <div class="settings-row">
           <div>
             <div class="settings-row-title">快捷键速查</div>
             <div class="subtitle-meta">⌘K 全局搜索 / ⌘, 打开设置 / ← → 切换卡片 / 正文输入 @ 或 /cite 插入文献</div>
@@ -767,6 +903,8 @@ function renderSettingsModal() {
     `;
   } else if (activeTab === 'ai') {
     bodyHtml = renderAiTabHtml();
+  } else if (activeTab === 'dev') {
+    bodyHtml = renderDevTabHtml();
   } else if (activeTab === 'importPaper') {
     bodyHtml = `
       <div style="display:flex;flex-direction:column;gap:0.75rem;">
@@ -866,23 +1004,26 @@ function renderSettingsModal() {
   }
 
   openModal(`
-    <div class="modal-hdr">
-      <div style="display:flex;align-items:center;gap:0.45rem;">
-        ${icon('settings', 16)}
-        <h3>设置 (${escHtml(paperName)})</h3>
+    <div class="settings-modal-root">
+      <div class="modal-hdr">
+        <div style="display:flex;align-items:center;gap:0.45rem;">
+          ${icon('settings', 16)}
+          <h3>设置 (${escHtml(paperName)})</h3>
+        </div>
+        <button type="button" class="icon-close" id="ieCloseBtn">${icon('x', 16)}</button>
       </div>
-      <button type="button" class="icon-close" id="ieCloseBtn">${icon('x', 16)}</button>
-    </div>
 
-    <div class="ie-tabs" role="tablist">
-      <button type="button" class="ie-tab ${activeTab === 'general' ? 'active' : ''}" data-set-tab="general">常规</button>
-      <button type="button" class="ie-tab ${activeTab === 'ai' ? 'active' : ''}" data-set-tab="ai">AI 配置${aiReady ? ' ✓' : ''}</button>
-      <button type="button" class="ie-tab ${activeTab === 'importPaper' ? 'active' : ''}" data-set-tab="importPaper">导入论文</button>
-      <button type="button" class="ie-tab ${activeTab === 'export' ? 'active' : ''}" data-set-tab="export">导出与备份</button>
-      <button type="button" class="ie-tab ${activeTab === 'importBib' ? 'active' : ''}" data-set-tab="importBib">导入 BibTeX</button>
-    </div>
+      <div class="ie-tabs" role="tablist">
+        <button type="button" class="ie-tab ${activeTab === 'general' ? 'active' : ''}" data-set-tab="general">常规</button>
+        <button type="button" class="ie-tab ${activeTab === 'ai' ? 'active' : ''}" data-set-tab="ai">AI 配置${aiReady ? ' ✓' : ''}</button>
+        <button type="button" class="ie-tab ${activeTab === 'dev' ? 'active' : ''}" data-set-tab="dev">${icon('wrench', 12)} Dev Agent${devReady ? ' ✓' : ''}</button>
+        <button type="button" class="ie-tab ${activeTab === 'importPaper' ? 'active' : ''}" data-set-tab="importPaper">导入论文</button>
+        <button type="button" class="ie-tab ${activeTab === 'export' ? 'active' : ''}" data-set-tab="export">导出与备份</button>
+        <button type="button" class="ie-tab ${activeTab === 'importBib' ? 'active' : ''}" data-set-tab="importBib">导入 BibTeX</button>
+      </div>
 
-    <div class="ie-body">${bodyHtml}</div>
+      <div class="ie-body">${bodyHtml}</div>
+    </div>
   `);
 
   document.getElementById('ieCloseBtn')?.addEventListener('click', closeSettingsClean);
@@ -912,6 +1053,34 @@ function renderSettingsModal() {
       await persistReviewNow();
       triggerRender();
       showToast('已更新阅读模式');
+    });
+    document.getElementById('btnCopyVaultDir')?.addEventListener('click', () => {
+      if (systemInfoCache?.dataDir) copyText(systemInfoCache.dataDir, '已复制数据目录路径');
+    });
+  } else if (activeTab === 'dev') {
+    const engSel = document.getElementById('devEngineSel');
+    const customRow = document.getElementById('devCustomCmdRow');
+    engSel?.addEventListener('change', () => {
+      customRow?.classList.toggle('hidden', engSel.value !== 'custom');
+    });
+    document.getElementById('btnSaveDevCfg')?.addEventListener('click', async () => {
+      try {
+        const saved = await api.saveDevConfig({
+          engine: engSel?.value || 'auto',
+          model: (document.getElementById('devModelInput')?.value || '').trim(),
+          permissionMode: document.getElementById('devPermMode')?.value === 'full' ? 'full' : 'workspace',
+          autoSnapshot: Boolean(document.getElementById('devAutoSnapshot')?.checked),
+          autoRestart: Boolean(document.getElementById('devAutoRestart')?.checked),
+          customCommand: (document.getElementById('devCustomCmdInput')?.value || '').trim(),
+          extraPrompt: (document.getElementById('devExtraPrompt')?.value || '').trim(),
+        });
+        devCfgCache = saved;
+        window.dispatchEvent(new CustomEvent('pluto:dev-config-updated', { detail: saved }));
+        showToast(`已保存 Dev Agent 配置 (${saved.activeSummary})`);
+        renderSettingsModal();
+      } catch (err) {
+        showToast(`保存失败：${err.message}`);
+      }
     });
   } else if (activeTab === 'export') {
     document.querySelectorAll('[data-dl-url]').forEach(card => {

@@ -9,7 +9,11 @@ import { state } from './state.js';
 import { escHtml, showToast } from './utils.js';
 import { formatCitation, getVenueLabel } from './bibtex.js';
 import { mdToHtml } from './markdown.js';
-import { openAnnoPopoverForSelection } from './annotations.js';
+import {
+  createHighlightFromSelection,
+  getActiveAnnoColor,
+  renderColorSwatchesHtml,
+} from './annotations.js';
 import { openCitePopover } from './citations.js';
 
 const CITE_AUTO_ID = 'citeAutoPopover';
@@ -60,7 +64,10 @@ export function closeCiteAutocomplete() {
 
 export function closeWysiwygBubble() {
   const b = document.getElementById(BUBBLE_ID);
-  if (b) b.style.display = 'none';
+  if (b) {
+    b.style.display = 'none';
+    b.querySelector('#wbColorMenu')?.classList.add('hidden');
+  }
 }
 
 function getFilteredLibraryMatches(query) {
@@ -383,7 +390,101 @@ function applyMarkdownInputRules(editorEl) {
   return false;
 }
 
-function wrapSelectionInline(tagName) {
+function findAncestorTag(node, tagName, stopEl) {
+  const target = tagName.toUpperCase();
+  let cur = node?.nodeType === 1 ? node : node?.parentElement;
+  let match = null;
+  while (cur && cur !== stopEl) {
+    if (cur.tagName === target) match = cur;
+    cur = cur.parentElement;
+  }
+  return match;
+}
+
+function isSelectionWrappedInCode(sel, proseEl) {
+  if (!sel || !sel.rangeCount) return false;
+  const range = sel.getRangeAt(0);
+  if (findAncestorTag(range.commonAncestorContainer, 'CODE', proseEl)) return true;
+  if (
+    findAncestorTag(range.startContainer, 'CODE', proseEl) &&
+    findAncestorTag(range.endContainer, 'CODE', proseEl)
+  ) {
+    return true;
+  }
+  const frag = range.cloneContents();
+  const nonEmptyChildren = Array.from(frag.childNodes).filter(
+    n => n.nodeType === 1 || (n.nodeType === 3 && n.nodeValue.trim())
+  );
+  return nonEmptyChildren.length > 0 && nonEmptyChildren.every(n => n.nodeType === 1 && n.tagName === 'CODE');
+}
+
+function toggleCodeInline(proseEl) {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+  const range = sel.getRangeAt(0);
+  const selectedText = range.toString();
+  if (!selectedText) return;
+
+  const enclosingCode = findAncestorTag(range.commonAncestorContainer, 'CODE', proseEl);
+  if (enclosingCode) {
+    // Unwrap cleanly (split if only a substring inside <code> was selected)
+    const beforeRange = document.createRange();
+    beforeRange.selectNodeContents(enclosingCode);
+    beforeRange.setEnd(range.startContainer, range.startOffset);
+    const beforeText = beforeRange.toString();
+
+    const afterRange = document.createRange();
+    afterRange.selectNodeContents(enclosingCode);
+    afterRange.setStart(range.endContainer, range.endOffset);
+    const afterText = afterRange.toString();
+
+    const frag = document.createDocumentFragment();
+    if (beforeText) {
+      const pre = document.createElement('code');
+      pre.textContent = beforeText;
+      frag.appendChild(pre);
+    }
+    const plainNode = document.createTextNode(selectedText);
+    frag.appendChild(plainNode);
+    if (afterText) {
+      const post = document.createElement('code');
+      post.textContent = afterText;
+      frag.appendChild(post);
+    }
+    enclosingCode.replaceWith(frag);
+
+    const nextR = document.createRange();
+    nextR.selectNodeContents(plainNode);
+    sel.removeAllRanges();
+    sel.addRange(nextR);
+    return;
+  }
+
+  if (isSelectionWrappedInCode(sel, proseEl)) {
+    // Selection spans one or more <code> elements -> unwrap to plain text
+    const plainNode = document.createTextNode(selectedText);
+    range.deleteContents();
+    range.insertNode(plainNode);
+    const nextR = document.createRange();
+    nextR.selectNodeContents(plainNode);
+    sel.removeAllRanges();
+    sel.addRange(nextR);
+    return;
+  }
+
+  // Wrap cleanly in a single <code> (no nested <code>)
+  const codeEl = document.createElement('code');
+  codeEl.textContent = selectedText;
+  range.deleteContents();
+  range.insertNode(codeEl);
+
+  const nextR = document.createRange();
+  nextR.selectNodeContents(codeEl);
+  sel.removeAllRanges();
+  sel.addRange(nextR);
+}
+
+function wrapSelectionInline(tagName, proseEl) {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return;
   if (tagName === 'strong') {
@@ -394,18 +495,25 @@ function wrapSelectionInline(tagName) {
     document.execCommand('italic');
     return;
   }
-  const range = sel.getRangeAt(0);
-  const text = range.toString();
-  if (!text) return;
-  const el = document.createElement(tagName);
-  el.textContent = text;
-  range.deleteContents();
-  range.insertNode(el);
-  const after = document.createRange();
-  after.setStartAfter(el);
-  after.collapse(true);
-  sel.removeAllRanges();
-  sel.addRange(after);
+  if (tagName === 'code') {
+    toggleCodeInline(proseEl);
+  }
+}
+
+function syncBubbleActiveStates(b, proseEl) {
+  const sel = window.getSelection();
+  let isBold = false;
+  let isItalic = false;
+  try {
+    isBold = document.queryCommandState('bold');
+    isItalic = document.queryCommandState('italic');
+  } catch {}
+  const isCode = isSelectionWrappedInCode(sel, proseEl);
+  b.querySelector('[data-wb="bold"]')?.classList.toggle('is-active', isBold);
+  b.querySelector('[data-wb="italic"]')?.classList.toggle('is-active', isItalic);
+  b.querySelector('[data-wb="code"]')?.classList.toggle('is-active', isCode);
+  const dot = b.querySelector('#wbColorDot');
+  if (dot) dot.className = `hl-dot-circle hl-c-${getActiveAnnoColor()}`;
 }
 
 function ensureBubbleElement() {
@@ -416,12 +524,17 @@ function ensureBubbleElement() {
   b.className = 'wysiwyg-bubble';
   b.setAttribute('role', 'toolbar');
   b.innerHTML = `
-    <button type="button" class="wb-btn" data-wb="bold" title="加粗 (⌘B)"><strong>B</strong></button>
-    <button type="button" class="wb-btn" data-wb="italic" title="斜体 (⌘I)"><em>I</em></button>
-    <button type="button" class="wb-btn" data-wb="code" title="代码"><code>&lt;/&gt;</code></button>
-    <button type="button" class="wb-btn" data-wb="cite" title="插入文献引用">@引用</button>
+    <button type="button" class="wb-btn" data-wb="bold" title="加粗 / 取消加粗 (⌘B)"><strong>B</strong></button>
+    <button type="button" class="wb-btn" data-wb="italic" title="斜体 / 取消斜体 (⌘I)"><em>I</em></button>
+    <button type="button" class="wb-btn" data-wb="code" title="行内代码 / 恢复样式"><code>&lt;/&gt;</code></button>
     <span class="wb-sep"></span>
-    <button type="button" class="wb-btn wb-anno" data-wb="anno" title="对选中文本添加标注">划词标注</button>
+    <span class="wb-hl-group">
+      <button type="button" class="wb-btn wb-hl-dot-btn" data-wb="anno" title="高亮标注">
+        <span class="hl-dot-circle hl-c-${getActiveAnnoColor()}" id="wbColorDot"></span>
+      </button>
+      <button type="button" class="wb-btn wb-hl-caret-btn" data-wb="anno-colors" title="选择高亮颜色">▾</button>
+      <div id="wbColorMenu" class="hl-color-menu hidden" role="menu"></div>
+    </span>
   `;
   document.body.appendChild(b);
 
@@ -429,56 +542,72 @@ function ensureBubbleElement() {
     e.preventDefault();
   });
 
+  const triggerHighlight = colorId => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const anchorEl = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+    const proseEl = anchorEl?.closest('.prose-body[data-wysiwyg-card]');
+    if (!proseEl) return;
+    const quote = sel.toString().replace(/\s+/g, ' ').trim();
+    if (!quote) return;
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    closeWysiwygBubble();
+    if (state.workspace === 'typeset') {
+      createHighlightFromSelection({ isTypeset: true, quote, rect }, colorId);
+    } else {
+      createHighlightFromSelection(
+        {
+          secId: proseEl.dataset.secId,
+          cardId: proseEl.dataset.cardId || null,
+          lang: proseEl.dataset.lang || 'zh',
+          quote,
+          rect,
+        },
+        colorId
+      );
+    }
+  };
+
+  const rebuildColorMenu = () => {
+    const menu = b.querySelector('#wbColorMenu');
+    if (!menu) return;
+    menu.innerHTML = renderColorSwatchesHtml(getActiveAnnoColor(), 'data-wb-pick-color');
+    menu.querySelectorAll('[data-wb-pick-color]').forEach(sw => {
+      sw.addEventListener('click', e => {
+        e.stopPropagation();
+        triggerHighlight(sw.dataset.wbPickColor);
+      });
+    });
+  };
+
   b.querySelectorAll('[data-wb]').forEach(btn => {
     btn.addEventListener('click', () => {
       const action = btn.dataset.wb;
+      if (action === 'anno') {
+        triggerHighlight(getActiveAnnoColor());
+        return;
+      }
+      if (action === 'anno-colors') {
+        rebuildColorMenu();
+        b.querySelector('#wbColorMenu')?.classList.toggle('hidden');
+        return;
+      }
+
       const sel = window.getSelection();
       if (!sel || !sel.rangeCount) return;
       const anchorEl = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
       const proseEl = anchorEl?.closest('.prose-body[data-wysiwyg-card]');
 
-      if (action === 'anno') {
-        if (!proseEl) return;
-        const quote = sel.toString().replace(/\s+/g, ' ').trim();
-        const rect = sel.getRangeAt(0).getBoundingClientRect();
-        closeWysiwygBubble();
-        if (state.workspace === 'typeset') {
-          openAnnoPopoverForSelection({ isTypeset: true, quote, rect });
-        } else {
-          openAnnoPopoverForSelection({
-            secId: proseEl.dataset.secId,
-            cardId: proseEl.dataset.cardId || null,
-            lang: proseEl.dataset.lang || 'zh',
-            quote,
-            rect,
-          });
-        }
-        return;
-      }
-
-      if (action === 'cite' && proseEl) {
-        const range = sel.getRangeAt(0);
-        range.collapse(false);
-        const atNode = document.createTextNode('@');
-        range.insertNode(atNode);
-        const nextR = document.createRange();
-        nextR.setStart(atNode, 1);
-        nextR.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(nextR);
-        closeWysiwygBubble();
-        checkCitationTrigger(proseEl, proseEl.dataset.wysiwygCard);
-        return;
-      }
-
-      if (action === 'bold') wrapSelectionInline('strong');
-      else if (action === 'italic') wrapSelectionInline('em');
-      else if (action === 'code') wrapSelectionInline('code');
+      if (action === 'bold') wrapSelectionInline('strong', proseEl);
+      else if (action === 'italic') wrapSelectionInline('em', proseEl);
+      else if (action === 'code') wrapSelectionInline('code', proseEl);
 
       if (proseEl) {
         proseEl.dispatchEvent(new Event('input', { bubbles: true }));
       }
-      closeWysiwygBubble();
+      // Keep bubble open & refresh active style states so clicking again cleanly toggles off
+      b.querySelector('#wbColorMenu')?.classList.add('hidden');
+      syncBubbleActiveStates(b, proseEl);
     });
   });
 
@@ -495,6 +624,7 @@ function ensureGlobalWysiwygListeners() {
   });
 
   document.addEventListener('mouseup', e => {
+    if (state.devMode) return;
     if (state.workspace !== 'paper' && state.workspace !== 'typeset') return;
     if (e.target.closest(`#${BUBBLE_ID}, #${CITE_AUTO_ID}, #annoPopover, #citeRefPopover, button, input, textarea`)) {
       return;
@@ -522,8 +652,10 @@ function ensureGlobalWysiwygListeners() {
       const showAnno =
         (state.workspace === 'paper' && state.review.annoMode === 'full' && !proseEl.dataset.wysiwygCompose) ||
         state.workspace === 'typeset';
-      b.querySelector('.wb-anno').classList.toggle('hidden', !showAnno);
-      b.querySelector('.wb-sep').classList.toggle('hidden', !showAnno);
+      b.querySelector('.wb-hl-group')?.classList.toggle('hidden', !showAnno);
+      b.querySelector('.wb-sep')?.classList.toggle('hidden', !showAnno);
+      b.querySelector('#wbColorMenu')?.classList.add('hidden');
+      syncBubbleActiveStates(b, proseEl);
       b.style.display = 'flex';
       const br = b.getBoundingClientRect();
       const left = Math.max(12, Math.min(rect.left + rect.width / 2 - br.width / 2, window.innerWidth - br.width - 12));
@@ -612,7 +744,7 @@ export function attachWysiwygEditor(el, { cardId, lang, onDirty, onCommitSave, i
       scheduleSave();
     } else if ((e.metaKey || e.ctrlKey) && e.key === '`') {
       e.preventDefault();
-      wrapSelectionInline('code');
+      wrapSelectionInline('code', el);
       scheduleSave();
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();

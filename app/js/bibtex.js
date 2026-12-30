@@ -334,6 +334,41 @@ function formatAuthorsGBT(authorStr) {
   return real.join(', ');
 }
 
+const GENERIC_TITLE_FIRST_WORD =
+  /^(A|An|The|On|In|For|Of|To|Towards|Beyond|Revisiting|Rethinking|Understanding|Improving|Learning|Scaling|Training|Evaluating|Benchmarking|Survey|Empirical|Efficient|Effective|Fast|Large|Deep|Unified|Adaptive|Dynamic|Online|Offline|End-to-End)$/i;
+
+/**
+ * Compact display label for reference chips:
+ * prefers explicit shorttitle / distinctive short system name before colon (e.g. "DeepSeekMath", "AReaL"),
+ * otherwise falls back to "Author et al., Year" style.
+ */
+export function getRefShortLabel(entry) {
+  if (!entry) return '';
+  const f = entry.fields || {};
+  const explicit = (f.shorttitle || f.shortname || '').replace(/[{}]/g, '').trim();
+  if (explicit) return explicit;
+
+  const title = (f.title || '').replace(/[{}]/g, '').trim();
+  if (title.includes(':')) {
+    const prefix = title.split(':')[0].trim();
+    const words = prefix.split(/\s+/).filter(Boolean);
+    if (prefix.length >= 2 && prefix.length <= 24) {
+      if (words.length === 1 && !GENERIC_TITLE_FIRST_WORD.test(words[0])) {
+        return prefix;
+      }
+      if (
+        words.length === 2 &&
+        !GENERIC_TITLE_FIRST_WORD.test(words[0]) &&
+        !/^(of|for|in|on|with|and|to|a|an|the)$/i.test(words[1]) &&
+        /[A-Z].*[A-Z]|[0-9-]/.test(prefix)
+      ) {
+        return prefix;
+      }
+    }
+  }
+  return formatAuthorShort(entry);
+}
+
 export function getVenueLabel(entry) {
   const f = entry?.fields || {};
   if (f.booktitle && f.eprint) return `${f.booktitle} / arXiv:${f.eprint}`;
