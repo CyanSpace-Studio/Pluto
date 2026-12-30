@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pluto Research Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28' fill='none'%3E%3Ccircle cx='14' cy='14' r='6.8' fill='%232563eb'/%3E%3Cellipse cx='14' cy='14' rx='11.2' ry='4.4' transform='rotate(-24 14 14)' stroke='%230f172a' stroke-opacity='0.45' stroke-width='1.6'/%3E%3Ccircle cx='22.8' cy='6.6' r='2' fill='%232563eb'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="studioShell" class="studio-shell">
+    <!-- Left Studio Sidebar -->
+    <aside id="studioSidebar" class="studio-sidebar" aria-label="Pluto workspace navigation">
+      <div class="sb-top">
+        <div class="sb-brand">
+          <span id="sbLogoSlot"></span>
+          <span class="sb-brand-name">Pluto</span>
+        </div>
+        <button id="btnToggleSidebar" type="button" class="icon-close sb-collapse-btn" title="收起/展开侧栏"></button>
+      </div>
+
+      <div class="sb-search-wrap">
+        <button id="btnOpenCmdk" type="button" class="sb-search-btn" title="搜索或跳转 (⌘K)">
+          <span id="sbSearchIcon"></span>
+          <span class="sb-label">搜索或跳转...</span>
+          <kbd class="sb-kbd">⌘K</kbd>
+        </button>
+      </div>
+
+      <nav class="sb-nav">
+        <div class="sb-section-hdr">
+          <span class="sb-label">论文</span>
+          <button id="btnSbNewPaper" type="button" class="sb-mini-add" title="导入论文"></button>
+        </div>
+        <div id="sbPaperList" class="sb-paper-list"></div>
+
+        <div class="sb-divider"></div>
+
+        <button type="button" class="sb-item" data-workspace="versions">
+          <span id="sbVerIcon" class="sb-icon"></span>
+          <span class="sb-label">版本历史</span>
+          <span id="verCount" class="sb-badge">0</span>
+        </button>
+
+        <button type="button" class="sb-item" data-workspace="library">
+          <span id="sbLibIcon" class="sb-icon"></span>
+          <span class="sb-label">文献库</span>
+          <span id="libCount" class="sb-badge">0</span>
+        </button>
+
+        <button type="button" class="sb-item" data-workspace="materials">
+          <span id="sbMatIcon" class="sb-icon"></span>
+          <span class="sb-label">原始资料</span>
+          <span id="matCount" class="sb-badge">0</span>
+        </button>
+
+        <button type="button" class="sb-item" data-workspace="typeset">
+          <span id="sbTypesetIcon" class="sb-icon"></span>
+          <span class="sb-label">论文排版</span>
+        </button>
+
+        <div class="sb-divider"></div>
+
+        <div class="sb-tags-module">
+          <button type="button" class="sb-tags-hdr" id="btnToggleSbTags">
+            <span id="sbTagIcon" class="sb-icon"></span>
+            <span class="sb-label">标签</span>
+            <span id="sbTagsChevron" class="sb-tags-chevron"></span>
+          </button>
+          <div id="sbTagList" class="sb-tag-list"></div>
+        </div>
+      </nav>
+
+      <div class="sb-footer">
+        <button id="btnSbSettings" type="button" class="sb-item sb-ie-btn" title="设置 (⌘,)">
+          <span id="sbSettingsIcon" class="sb-icon"></span>
+          <span class="sb-label">设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <div id="sidebarBackdrop" class="sb-backdrop hidden"></div>
+
+    <!-- Right Main Column -->
+    <div class="studio-main">
+      <!-- Sticky Paper Header -->
+      <header id="paperHeader" class="studio-header">
+        <div class="container">
+          <div class="hdr-row">
+            <div class="hdr-title-block">
+              <button id="btnMobileMenu" type="button" class="btn-subtle mob-menu-btn" aria-label="打开侧栏"></button>
+              <h1 id="paperTitle" class="paper-serif paper-title">加载中...</h1>
+            </div>
+
+            <div class="hdr-controls">
+              <div class="seg-group" role="tablist" aria-label="Paper mode">
+                <button id="mode-doc" class="seg-btn" data-paper-mode="doc">全文</button>
+                <button id="mode-cards" class="seg-btn" data-paper-mode="cards">卡片</button>
+              </div>
+
+              <div id="langGroup" class="seg-group" role="group" aria-label="Language mode">
+                <button id="btn-zh" class="seg-btn" data-lang="zh">中文</button>
+                <button id="btn-both" class="seg-btn" data-lang="both">双语</button>
+                <button id="btn-en" class="seg-btn" data-lang="en">EN</button>
+              </div>
+
+              <button id="btnToggleRightRail" type="button" class="icon-tool-btn" title="展开/收起右侧栏"></button>
+
+              <div class="more-menu-wrap">
+                <button id="btnMoreMenu" type="button" class="icon-tool-btn" title="更多" aria-haspopup="menu"></button>
+                <div id="moreMenuDropdown" class="more-dropdown hidden" role="menu">
+                  <button type="button" class="more-item" id="menuCopyAllNotes">复制全部批注 (<span id="noteCount">0</span>)</button>
+                  <button type="button" class="more-item" id="menuToggleBadges">显示实测/待测标注</button>
+                  <button type="button" class="more-item" id="menuToggleComments">显示划词批注与 AI 对话</button>
+                  <div class="more-sep"></div>
+                  <button type="button" class="more-item" id="menuOpenExport">导入 / 导出中心...</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <nav id="tocBar" class="toc-bar" aria-label="Section navigation"></nav>
+        </div>
+      </header>
+
+      <!-- Compact header shown in Versions / Library / Materials / Typeset workspaces -->
+      <header id="moduleHeader" class="studio-header hidden">
+        <div class="container">
+          <div class="hdr-row">
+            <div class="hdr-title-block">
+              <button id="btnMobileMenuMod" type="button" class="btn-subtle mob-menu-btn" aria-label="打开侧栏"></button>
+              <h1 id="moduleTitle" class="paper-serif paper-title">文献库</h1>
+            </div>
+            <div class="hdr-controls">
+              <button id="btnModSettings" type="button" class="btn-subtle">设置</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main class="container main-shell">
+        <div id="appRoot"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Mobile Sticky Bottom Bar (Cards mode only, < 1024px) -->
+  <div id="mobileCardsBar" class="mobile-cards-bar hidden">
+    <button id="mobPrevCard" class="btn-subtle">← 上一张</button>
+    <span id="mobCardCounter" class="mob-counter">1 / 1</span>
+    <button id="mobJumpRail" class="btn-subtle">关联/文献</button>
+    <button id="mobNextCard" class="btn-subtle">下一张 →</button>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Floating selection toolbar (read-only / locked fallback) -->
+  <div id="selToolbar" role="toolbar" aria-label="Selection comment toolbar">
+    <button type="button" id="btnAddInlineAnno">划词标注</button>
+  </div>
+
+  <!-- Floating inline comment composer -->
+  <div id="annoPopover" role="dialog" aria-label="Add inline comment">
+    <div class="popover-hdr">
+      <span>添加划词标注</span>
+      <button type="button" id="btnCloseAnnoPopover" class="icon-close">×</button>
+    </div>
+    <div id="annoQuotePreview" class="anno-quote-box"></div>
+    <textarea id="annoInput" rows="2" placeholder="输入批注内容（可留空仅高亮标注，⌘/Ctrl + Enter 暂存）..."></textarea>
+    <div class="popover-actions">
+      <button type="button" id="btnCancelAnno" class="btn-subtle">取消</button>
+      <button type="button" id="btnSaveAnno" class="btn-subtle">暂存</button>
+      <button type="button" id="btnFixAnno" class="btn-primary btn-pluto-fix">修改</button>
+    </div>
+  </div>
+
+  <!-- Generic Modal Root -->
+  <div id="modalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div id="modalContent" class="modal-card"></div>
+  </div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

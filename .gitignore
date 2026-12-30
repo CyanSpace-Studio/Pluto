@@ -1,0 +1,13 @@
+.DS_Store
+*.tmp
+exports/
+pluto.config.json
+.pluto-worktrees/
+
+# Local user manuscripts, bibliography, and private workspace data
+papers/
+library/
+*.html
+!app/index.html
+*.metadata.json
+scripts/migrate-*.mjs
